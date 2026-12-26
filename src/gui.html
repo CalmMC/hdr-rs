@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hdr-rs</title>
+<link rel="stylesheet" href="/pico.css">
+<style>
+:root{--pico-font-size:90%;--pico-spacing:.75rem;--pico-form-element-spacing-vertical:.4rem}
+body{margin:0}
+main{max-width:1100px;margin:0 auto;padding:12px 16px 60px}
+nav.steps{display:flex;justify-content:flex-start;gap:6px;flex-wrap:wrap;margin:0 0 14px}
+nav.steps button{width:auto;margin:0;padding:.35rem .8rem}
+button,input,select{margin-bottom:0}
+button.small{width:auto;padding:.25rem .7rem;font-size:.85em}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 10px}
+.row input{flex:1;min-width:220px}
+.row button{width:auto}
+.grid2{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin:0 0 12px}
+figure{margin:0;padding:8px;border:1px solid var(--pico-muted-border-color);border-radius:8px}
+figure img{width:100%;aspect-ratio:3/2;object-fit:contain;background:#000;border-radius:4px;cursor:pointer}
+figcaption{font-size:.8rem}
+figure.off{opacity:.45}
+article{margin:0 0 12px;padding:12px 14px}
+#folders{max-height:55vh;overflow-y:auto}
+#folders button{display:block;width:100%;text-align:left;margin:0 0 4px;padding:.3rem .6rem}
+#log{max-height:220px;overflow:auto;font-size:.75rem;white-space:pre-wrap;margin:8px 0 0}
+#stepimage{max-width:100%;max-height:50vh;border-radius:8px}
+dialog article{width:min(720px,95vw)}
+.muted{color:var(--pico-muted-color)}
+.warn{color:#f0a640}
+.look{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:4px 16px}
+.look label{margin:0}
+[hidden]{display:none!important}
+</style>
+<main>
+<h3 style="margin-bottom:8px">hdr-rs <small class="muted">real-estate HDR from bracketed photos</small></h3>
+<nav class="steps" id="nav"></nav>
+<p id="said" role="status"></p>
+
+<section id="p-start">
+<div class="row"><button id="new">Start a new set</button><button id="openproject" class="outline">Open a project or folder of results</button><button id="quit" class="outline secondary">Quit the program</button></div>
+<h5>Recent sets</h5>
+<div id="recent"></div>
+<article id="system"></article>
+</section>
+
+<section id="p-photos" hidden>
+<p>Choose the folder with your bracketed photos (Sony ARW or JPEG), then where the results should go. The originals are only read.</p>
+<label>Photos</label>
+<div class="row"><input id="input" placeholder="folder with the originals"><button id="pickinput" class="outline">Browse</button></div>
+<label>Results</label>
+<div class="row"><input id="output" placeholder="folder for the results"><button id="pickoutput" class="outline">Browse</button></div>
+<div class="row"><button id="scan">Look at the photos</button></div>
+</section>
+
+<section id="p-sets" hidden>
+<p id="counted"></p>
+<div class="row"><button id="all" class="small outline">Include all</button><button id="none" class="small outline">Include none</button></div>
+<div class="grid2" id="brackets"></div>
+<div class="row"><button id="tosettings">Next: settings</button></div>
+</section>
+
+<section id="p-settings" hidden>
+<article>
+<label>Lamps and light fittings
+<select id="lamps"><option value="clean">Recover detail, neutral colour (recommended)</option><option value="original">Recover detail, keep their warm colour</option><option value="off">Leave as merged</option></select></label>
+<label><input type="checkbox" id="psd"> Also write layered PSD files (large)</label>
+<label><input type="checkbox" id="fresh"> Develop again from the originals, ignoring saved work</label>
+<label>Photos worked on at once <select id="jobs"><option value="0">Automatic (by free memory)</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+</article>
+<details><summary>Look (leave as it is unless you want a different style)</summary>
+<div class="look" id="look"></div>
+<button id="lookreset" class="small outline">Back to the defaults</button></details>
+<div class="row"><button id="start">Start processing</button></div>
+</section>
+
+<section id="p-process" hidden>
+<progress id="bar" value="0" max="1"></progress>
+<p id="progress" class="muted">Nothing is running.</p>
+<div class="row"><button id="cancel" class="secondary" hidden>Stop</button><button id="toreview" hidden>Next: look over the results</button></div>
+<img id="stepimage" alt="" hidden>
+<details><summary>Details</summary><pre id="log"></pre></details>
+</section>
+
+<section id="p-review" hidden>
+<p>Click a photo to adjust it: whole-photo sliders, single objects, and outlines. Untick a photo to leave it out of later runs and exports.</p>
+<div class="grid2" id="results"></div>
+<div class="row"><button id="toexport">Next: export</button></div>
+</section>
+
+<section id="p-export" hidden>
+<p>Full-size JPEGs with your saved adjustments.</p>
+<label>Export to</label>
+<div class="row"><input id="dest" placeholder="folder for the finished photos"><button id="pickdest" class="outline">Browse</button></div>
+<p id="chosen" class="muted"></p>
+<div class="row"><button id="export">Export</button><button id="stopexport" class="secondary" hidden>Stop</button><button id="reveal" class="outline">Open the folder</button></div>
+<progress id="exportbar" value="0" max="1"></progress>
+<p id="exported" class="muted"></p>
+</section>
+
+<dialog id="picker"><article>
+<header><strong id="pickertitle">Choose a folder</strong></header>
+<div class="row"><button id="up" class="small outline">Up</button><input id="at" aria-label="Current folder"><button id="go" class="small outline">Go</button></div>
+<p id="here" class="muted"></p>
+<div id="folders"></div>
+<div class="row" style="margin-top:10px"><button id="usefolder">Use this folder</button><input id="newfolder" placeholder="or a new folder inside it" aria-label="New folder name"><button id="closepicker" class="secondary">Cancel</button></div>
+</article></dialog>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const pages = [["start","Start"],["photos","1 Photos"],["sets","2 Choose sets"],["settings","3 Settings"],["process","4 Process"],["review","5 Adjust"],["export","6 Export"]];
+let page = "start", set = null, brackets = [], results = [], job = {}, look = [], home = {};
+
+// every request that reads folders or changes anything carries a header another web page cannot send
+async function api(what, asked = {}) {
+  // not URLSearchParams: it writes a space as +, which would arrive as a + in a folder name
+  const query = Object.entries(asked).map(([k, v]) => k + "=" + encodeURIComponent(v)).join("&");
+  const r = await fetch("/api/" + what + "?" + query, { headers: { "X-Live": "1" } });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+function say(text, bad) { el("said").textContent = text || ""; el("said").className = bad ? "warn" : "muted"; }
+const tried = work => async (...a) => { say(""); try { await work(...a); } catch (e) { say(e.message, true); } };
+function make(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+const needs = name => name === "sets" || name === "settings" ? brackets.length > 0 : ["process", "review", "export"].includes(name) ? !!set : true;
+function show(name) {
+  page = name;
+  for (const [p] of pages) el("p-" + p).hidden = p !== name;
+  el("nav").replaceChildren(...pages.map(([p, text]) => make("button", { textContent: text, className: p === name ? "" : "outline secondary", disabled: !needs(p), onclick: () => go(p) })));
+}
+const go = tried(async name => {
+  say("");
+  show(name);
+  if (name === "start") await load_home();
+  if (name === "review" || name === "export") await load_results();
+});
+
+async function load_home() {
+  home = await api("home");
+  list_sets(home.recent);
+  const s = home.system, line = (ok, good, bad) => make("p", { textContent: ok ? "✓ " + good : "✗ " + bad, className: ok ? "muted" : "warn" });
+  el("system").replaceChildren(
+    line(s.gpu, "Graphics card: " + s.gpu, "No usable graphics card was found."),
+    line(s.config, "Look settings found.", "The config folder is missing: put it beside the program."),
+    line(s.segmenter, "Room model installed (objects, walls, windows).", "Room model not installed: object masks and clean-ups are off. See MODELS.md."),
+    line(s.tracer, "Outline model installed.", "Outline model not installed: tracing new objects is off. See MODELS.md."));
+  if (!look.length) { look = home.look; draw_look(); }
+}
+function list_sets(sets) {
+  el("recent").replaceChildren(...(sets.length ? sets.map(s => make("article", {},
+    make("strong", { textContent: s.output }),
+    make("div", { className: "muted", textContent: "from " + s.input + (s.missing ? " (originals not found)" : "") }),
+    make("div", { textContent: `${s.finished} finished, ${s.edited} edited, ${s.skipped} left out` }),
+    make("div", { className: "row" },
+      make("button", { className: "small", textContent: "Adjust", disabled: !s.finished, onclick: () => resume(s, "review") }),
+      make("button", { className: "small outline", textContent: "Process or add photos", disabled: s.missing, onclick: () => resume(s, "scan") }),
+      make("button", { className: "small outline", textContent: "Open folder", onclick: tried(() => api("reveal", { path: s.output })) })))) : [make("p", { className: "muted", textContent: "None yet." })]));
+}
+const resume = tried(async (s, to) => {
+  el("input").value = s.input;
+  el("output").value = s.output;
+  if (to === "scan") return scan();
+  await use(s.input, s.output);
+  await go(to);
+});
+async function use(input, output) {
+  const s = await api("use", { input, output });
+  set = s.set;
+  if (!el("dest").value || el("dest").dataset.auto === el("dest").value) el("dest").value = el("dest").dataset.auto = set.output.replace(/[\\/]+$/, "") + "\\export";
+}
+
+// ---- folder chooser
+let picked;
+async function browse(path) {
+  const b = await api("browse", { path });
+  el("at").value = b.path;
+  el("up").disabled = b.parent === null;
+  el("up").onclick = tried(() => browse(b.parent));
+  el("here").textContent = b.path ? b.photos + " photos in this folder" : "Pick a drive";
+  const entries = [];
+  if (!b.path && b.home) entries.push({ name: "My user folder", path: b.home });
+  el("folders").replaceChildren(
+    ...(picked.projects ? b.projects.map(p => make("button", { textContent: "Project: " + p.name, onclick: () => done(p.path) })) : []),
+    ...[...entries, ...b.folders].map(f => make("button", { className: "outline secondary", textContent: f.name, onclick: tried(() => browse(f.path)) })));
+  el("usefolder").disabled = !b.path;
+}
+function done(path) { el("picker").close(); picked.then(path); }
+const pick = tried(async (title, start, then, projects = false) => {
+  picked = { then, projects };
+  el("pickertitle").textContent = title;
+  el("newfolder").value = "";
+  el("picker").showModal();
+  try { await browse(start || ""); } catch { await browse(""); }
+});
+el("go").onclick = tried(() => browse(el("at").value));
+el("at").onkeydown = e => { if (e.key === "Enter") el("go").click(); };
+el("closepicker").onclick = () => el("picker").close();
+el("usefolder").onclick = () => {
+  const extra = el("newfolder").value.trim();
+  done(extra ? el("at").value.replace(/[\\/]+$/, "") + "\\" + extra : el("at").value);
+};
+el("pickinput").onclick = () => pick("Folder with the original photos", el("input").value, p => { el("input").value = p; if (!el("output").value) el("output").value = p.replace(/[\\/]+$/, "") + "-hdr"; });
+el("pickoutput").onclick = () => pick("Folder for the results", el("output").value, p => el("output").value = p);
+el("pickdest").onclick = () => pick("Folder to export to", el("dest").value, p => el("dest").value = p);
+el("openproject").onclick = () => pick("Open a project file, or a folder that holds results", "", open_project, true);
+const open_project = tried(async path => {
+  const p = await api("project", { path });
+  list_sets(p.sets);
+  say(p.sets.length ? "Project " + p.file + ": " + p.sets.length + " sets listed below." : "No sets were found there.");
+});
+el("new").onclick = () => { brackets = []; el("input").value = ""; el("output").value = ""; go("photos"); };
+el("quit").onclick = tried(async () => { await api("quit"); document.body.replaceChildren(make("p", { textContent: "The program has closed. You can close this page." })); });
+
+// ---- sets
+const scan = tried(async () => {
+  const input = el("input").value.trim(), output = el("output").value.trim();
+  if (!input || !output) throw new Error("Give both folders.");
+  say("Reading the photos...");
+  const found = await api("scan", { path: input, output });
+  await use(input, output);
+  brackets = found.map((b, i) => ({ ...b, i, on: b.frames > 1 && !b.skipped }));
+  if (!brackets.length) throw new Error("No ARW or JPEG photos in that folder.");
+  say("");
+  draw_brackets();
+  show("sets");
+});
+el("scan").onclick = scan;
+function draw_brackets() {
+  el("brackets").replaceChildren(...brackets.map(b => {
+    const single = b.frames < 2;
+    const box = make("input", { type: "checkbox", checked: b.on, disabled: single });
+    const fig = make("figure", { className: b.on ? "" : "off" },
+      make("img", { src: "/api/thumb?i=" + b.i + "&t=" + Date.now(), alt: "", onclick: () => box.click() }),
+      make("figcaption", {}, make("label", {}, box, " " + b.name),
+        make("div", { className: single ? "warn" : "muted", textContent: single ? "single shot, not a bracket" : b.frames + " exposures, " + Math.min(...b.ev).toFixed(1) + " to " + Math.max(...b.ev).toFixed(1) + " EV" })));
+    box.onchange = () => { b.on = box.checked; fig.className = b.on ? "" : "off"; counted(); };
+    return fig;
+  }));
+  counted();
+}
+function counted() { el("counted").textContent = brackets.filter(b => b.on).length + " of " + brackets.length + " sets will be processed. Check that each one is a single view."; }
+el("all").onclick = () => { brackets.forEach(b => b.on = b.frames > 1); draw_brackets(); };
+el("none").onclick = () => { brackets.forEach(b => b.on = false); draw_brackets(); };
+el("tosettings").onclick = () => go("settings");
+
+// ---- settings and run
+function draw_look() {
+  el("look").replaceChildren(...look.map(f => {
+    const out = make("output", { textContent: " " + f.value.toFixed(2) });
+    const input = make("input", { type: "range", min: f.min, max: f.max, step: 0.01, value: f.value, id: "look_" + f.key });
+    input.oninput = () => out.textContent = " " + (+input.value).toFixed(2);
+    return make("label", {}, f.label, out, input);
+  }));
+}
+el("lookreset").onclick = draw_look;
+el("start").onclick = tried(async () => {
+  if (!brackets.some(b => b.on)) throw new Error("Tick at least one set.");
+  const s = await api("start", {
+    skip: brackets.filter(b => !b.on && b.frames > 1).map(b => b.name).join(),
+    lamps: el("lamps").value, psd: +el("psd").checked, fresh: +el("fresh").checked, jobs: el("jobs").value,
+    look: JSON.stringify(Object.fromEntries(look.map(f => [f.key, +el("look_" + f.key).value]))),
+  });
+  apply(s);
+  show("process");
+});
+const stop = tried(() => api("cancel"));
+el("cancel").onclick = stop;
+el("stopexport").onclick = stop;
+el("toreview").onclick = () => go("review");
+
+function apply(s) {
+  set = s.set || set;
+  job = s.job;
+  const percent = Math.round(job.share * 100) + "%";
+  if (job.kind === "process") {
+    el("bar").value = job.share;
+    el("progress").textContent = job.running
+      ? (job.total ? `${percent}: developed ${job.developed}, finished ${job.finished} of ${job.total} photos` : "Starting: reading the photos and loading the models...") + (job.message ? " Now: " + job.message : "")
+      : job.message;
+    el("log").textContent = job.log.join("\n");
+    el("stepimage").hidden = !job.step;
+    if (job.step && el("stepimage").dataset.step !== job.step) {
+      el("stepimage").dataset.step = job.step;
+      el("stepimage").src = "/step?file=" + encodeURIComponent(job.step);
+    }
+  }
+  if (job.kind === "export") {
+    el("exportbar").value = job.share;
+    el("exported").textContent = job.running ? `Writing ${job.finished + 1} of ${job.total}...` : job.message + (job.ok ? "" : " " + job.log.slice(-3).join(" "));
+  }
+  el("cancel").hidden = !(job.running && job.kind === "process");
+  el("stopexport").hidden = !(job.running && job.kind === "export");
+  el("toreview").hidden = job.running || job.kind !== "process";
+  el("start").disabled = el("export").disabled = job.running;
+}
+
+// ---- results
+async function load_results() {
+  const r = await api("results");
+  results = r.photos.map(p => ({ ...p, on: !p.skipped }));
+  el("results").replaceChildren(...(results.length ? results.map(p => {
+    const box = make("input", { type: "checkbox", checked: p.on });
+    const fig = make("figure", { className: p.on ? "" : "off" },
+      make("img", { src: "/api/image?name=" + encodeURIComponent(p.name) + "&t=" + Date.now(), alt: p.name, onclick: () => location.href = "/edit#" + encodeURIComponent(p.name) }),
+      make("figcaption", {}, make("label", {}, box, " " + p.name + (p.edited ? " (adjusted)" : "")),
+        ...p.notes.map(n => make("div", { className: "warn", textContent: n }))));
+    box.onchange = tried(async () => { p.on = box.checked; fig.className = p.on ? "" : "off"; counted_export(); await api("skip", { name: p.name, on: +p.on }); });
+    return fig;
+  }) : [make("p", { className: "muted", textContent: "No finished photos in this set yet." })]));
+  counted_export();
+}
+function counted_export() { el("chosen").textContent = results.filter(p => p.on).length + " photos ticked in step 5 will be exported."; }
+el("toexport").onclick = () => go("export");
+el("export").onclick = tried(async () => apply(await api("export", { dest: el("dest").value.trim(), names: results.filter(p => p.on).map(p => p.name).join() })));
+el("reveal").onclick = tried(() => api("reveal", { path: el("dest").value.trim() }));
+
+let was_running = false;
+async function tick() {
+  try {
+    const s = await api("state");
+    apply(s);
+    if (was_running && !job.running && page === "review") await load_results();
+    was_running = job.running;
+  } catch (e) { say("The program is not answering. Is its window still open?", true); }
+  setTimeout(tick, 1000);
+}
+(async () => {
+  show("start");
+  try {
+    const s = await api("state");
+    if (s.set) { set = s.set; el("input").value = set.input; el("output").value = set.output; el("dest").value = el("dest").dataset.auto = set.output.replace(/[\\/]+$/, "") + "\\export"; }
+    await load_home();
+    const want = location.hash.slice(1), from = new URLSearchParams(location.search).get("project");
+    if (from) await open_project(from);
+    if (s.job.running) show("process");
+    else if (want === "review" && set) await go("review");
+    show(page);
+  } catch (e) { say(e.message, true); }
+  tick();
+})();
+</script>

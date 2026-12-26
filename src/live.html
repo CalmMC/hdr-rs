@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hdr-rs adjust</title>
+<link rel="stylesheet" href="/pico.css">
+<style>
+:root{--pico-font-size:87.5%;--pico-spacing:.7rem;--pico-form-element-spacing-vertical:.35rem}
+html,body{padding:0;margin:0;overflow:hidden;height:100%}
+/* the photo stays put on the left; the settings scroll on the right */
+main{display:grid;grid-template-columns:minmax(0,1fr) 230px;grid-template-rows:100vh;gap:10px;padding:0 0 0 10px;margin:0;max-width:none}
+section{display:flex;flex-direction:column;min-height:0;padding:10px 0}
+section p{margin:4px 0}
+#below{overflow-y:auto;min-height:0}
+aside{overflow-y:auto;padding:10px 8px 10px 0}
+img.big{width:100%;display:block;border-radius:8px}#view{cursor:crosshair;max-height:70vh;width:auto;max-width:100%;touch-action:none}#step:not([src]),#step[src=""]{display:none}
+article{margin:0 0 10px;padding:10px 12px}article header{margin:-10px -12px 10px;padding:6px 12px;font-weight:600}
+label{display:grid;grid-template-columns:1fr auto;column-gap:8px;margin:0 0 4px;text-transform:capitalize}
+label input{grid-column:1/-1;grid-row:2;margin:0}label output{font-variant-numeric:tabular-nums;color:var(--pico-muted-color)}
+.buttons{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.buttons button{margin:0;padding:.4rem}
+#screen,#clear,#remove{width:100%;margin:6px 0 0}#newname{margin:6px 0 0}#frame{align-self:center;flex:none;max-width:100%;overflow:hidden;border-radius:8px}#zoom{position:relative}#rubber{position:absolute;border:2px dashed #f3c;pointer-events:none;display:none}
+#steps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+figure{margin:0}figure img{width:100%;border-radius:4px}figcaption{font-size:.7rem;color:var(--pico-muted-color)}
+</style>
+<main>
+<section>
+<div id="frame"><div id="zoom"><img id="view" class="big" alt="preview"><div id="rubber"></div></div></div>
+<p><small id="said"></small></p>
+<div id="below">
+<h6 id="newest">Steps appear here during a run with --watch</h6>
+<img id="step" class="big" alt="newest step">
+<div id="steps"></div>
+</div>
+</section>
+<aside>
+<a href="/#review" id="back" hidden>&larr; All photos</a>
+<select id="photo" aria-label="Photo"></select>
+<div class="buttons"><button id="save">Save</button><button id="full">Full size</button><button id="reset" class="secondary">Reset</button></div>
+<div class="buttons" style="margin-top:8px"><button id="undo" class="secondary" disabled>Undo</button><button id="before" class="outline">Before</button><button id="copy" class="outline">Copy all</button></div>
+<small>Hold “Before” to compare. “Copy all” gives the whole-photo sliders to every photo.</small>
+<article style="margin-top:10px"><header>Selected object</header>
+<select id="object" aria-label="Object"></select>
+<div id="own"></div>
+<button id="screen" class="outline">Calm screen reflection</button>
+<button id="clear" class="outline secondary">Reset this object</button>
+<small>Click something in the picture to select it. Missed something? Drag a box around it.<br>Middle click zooms in and out. Hold the right button to see Before.</small>
+<select id="drag" aria-label="What a box or click does"><option value="new">Drag makes a new object</option><option value="add">Drag or click adds to selected</option><option value="cut">Drag or click removes from selected</option></select>
+<input id="newname" placeholder="name for a new object (optional)" aria-label="Name for a new object">
+<button id="remove" class="outline secondary">Remove added object / outline fix</button></article>
+<article><header>Whole photo</header><div id="sliders"></div></article>
+</aside>
+</main>
+<script>
+const names = ["room_light","room_warmth","window_light","window_warmth","window_colour","colour","shadows"];
+const own = ["light","warmth","tint","colour","contrast","shadows"];
+const el = id => document.getElementById(id);
+let objects = {}, mark = "", marking;
+function slider(box, id, text, changed) {
+  const label = document.createElement("label");
+  label.innerHTML = `<span>${text}</span><input type="range" id="${id}" min="-1" max="1" step="0.05" value="0"><output></output>`;
+  el(box).append(label);
+  label.querySelector("input").oninput = () => { changed(); show(); draw(); };
+  label.querySelector("input").onchange = () => commit();
+}
+for (const n of names) slider("sliders", n, n.replace("_", " "), () => {});
+for (const n of own) slider("own", "o_" + n, n, () => {
+  const o = el("object").value;
+  if (o) objects[o] = Object.fromEntries(own.map(k => [k, +el("o_" + k).value]));
+});
+const show = () => [...names, ...own.map(n => "o_" + n)].forEach(n => el(n).nextElementSibling.textContent = (+el(n).value).toFixed(2));
+const settings = () => ({ ...Object.fromEntries(names.map(n => [n, +el(n).value])), objects });
+const query = () => "name=" + encodeURIComponent(el("photo").value) + "&s=" + encodeURIComponent(JSON.stringify(settings()));
+let busy = false, again = false;
+// undo steps back through the sliders of the photo that is open
+let past = [], last = "", comparing = false;
+function commit() {
+  const now = JSON.stringify(settings());
+  if (now !== last) { past.push(last); last = now; }
+  el("undo").disabled = !past.length;
+}
+function restart() { past = []; last = JSON.stringify(settings()); el("undo").disabled = true; }
+async function draw() {
+  if (!el("photo").value) return;
+  if (busy) { again = true; return; }
+  busy = true;
+  const from = performance.now();
+  const shown = comparing ? "name=" + encodeURIComponent(el("photo").value) : query() + "&mark=" + encodeURIComponent(mark);
+  const r = await fetch("/render?" + shown);
+  if (r.ok) {
+    URL.revokeObjectURL(el("view").src);
+    el("view").src = URL.createObjectURL(await r.blob());
+    el("said").textContent = "updated in " + Math.round(performance.now() - from) + " ms";
+  } else el("said").textContent = await r.text();
+  busy = false;
+  if (again) { again = false; draw(); }
+}
+// put the chosen object's values on its sliders, and tint it for a moment
+function choose(tint) {
+  const o = el("object").value;
+  own.forEach(n => el("o_" + n).value = (objects[o] || {})[n] || 0);
+  show();
+  clearTimeout(marking);
+  mark = tint ? o : "";
+  marking = setTimeout(() => { mark = ""; draw(); }, 900);
+  draw();
+}
+async function list_objects() {
+  const chosen = el("object").value;
+  const r = await fetch("/objects?name=" + encodeURIComponent(el("photo").value));
+  const all = r.ok ? await r.json() : [];
+  el("object").replaceChildren(...all.map(o => new Option(o)));
+  if (all.includes(chosen)) el("object").value = chosen;
+}
+async function open_photo() {
+  const v = await (await fetch("/values?name=" + encodeURIComponent(el("photo").value))).json();
+  names.forEach(n => el(n).value = v[n] || 0);
+  objects = v.objects || {};
+  await list_objects();
+  choose(false);
+  restart();
+}
+async function send(what, wait) {
+  el("said").textContent = wait;
+  const r = await fetch("/" + what + "?" + query(), { headers: { "X-Live": "1" } });
+  el("said").textContent = await r.text();
+}
+el("photo").onchange = () => { el("zoom").style.transform = ""; open_photo(); };
+el("object").onchange = () => choose(true);
+// a click selects what is there; a drag draws a box around something to trace
+let start = null;
+const shares = e => {
+  const box = el("view").getBoundingClientRect();
+  return [Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)), Math.min(1, Math.max(0, (e.clientY - box.top) / box.height))];
+};
+// the middle button zooms in on the spot and back out; holding the right one shows the photo without adjustments
+el("view").onpointerdown = e => {
+  e.preventDefault();
+  if (e.button === 1) {
+    const z = el("zoom").style;
+    if (z.transform) { z.transform = ""; return; }
+    const [x, y] = shares(e);
+    z.transformOrigin = x * 100 + "% " + y * 100 + "%";
+    z.transform = "scale(2.5)";
+    return;
+  }
+  if (e.button === 2) { compare(true); el("view").setPointerCapture(e.pointerId); return; }
+  if (e.button !== 0) return;
+  start = [...shares(e), e.clientX, e.clientY];
+  el("view").setPointerCapture(e.pointerId);
+};
+el("view").oncontextmenu = e => e.preventDefault();
+el("view").onpointercancel = () => { start = null; el("rubber").style.display = "none"; compare(false); };
+el("view").onpointermove = e => {
+  if (!start) return;
+  const [x, y] = shares(e), r = el("rubber").style;
+  r.display = "block";
+  r.left = Math.min(x, start[0]) * 100 + "%"; r.top = Math.min(y, start[1]) * 100 + "%";
+  r.width = Math.abs(x - start[0]) * 100 + "%"; r.height = Math.abs(y - start[1]) * 100 + "%";
+};
+el("view").onpointerup = async e => {
+  if (e.button === 2) { compare(false); return; }
+  if (e.button !== 0 || !start) return;
+  const [x0, y0, cx, cy] = start, [x1, y1] = shares(e);
+  start = null;
+  el("rubber").style.display = "none";
+  const photo = encodeURIComponent(el("photo").value);
+  const mode = el("drag").value, tap = Math.hypot(e.clientX - cx, e.clientY - cy) < 8;
+  if (tap && mode === "new") {
+    const r = await fetch("/pick?name=" + photo + "&x=" + x1 + "&y=" + y1);
+    const found = r.ok ? await r.text() : "";
+    if (found) { el("object").value = found; choose(true); }
+    return;
+  }
+  el("said").textContent = "outlining";
+  const place = tap ? [x1, y1, x1, y1] : [x0, y0, x1, y1];
+  const target = mode === "new" ? el("newname").value : el("object").value;
+  const r = await fetch("/add?name=" + photo + "&mode=" + mode + "&place=" + place.join() + "&object=" + encodeURIComponent(target), { headers: { "X-Live": "1" } });
+  const said = await r.text();
+  if (!r.ok) { el("said").textContent = said; return; }
+  el("newname").value = "";
+  el("drag").value = "new";
+  await list_objects();
+  el("object").value = said;
+  choose(true);
+};
+el("remove").onclick = async () => {
+  const o = el("object").value;
+  const r = await fetch("/remove?name=" + encodeURIComponent(el("photo").value) + "&object=" + encodeURIComponent(o), { headers: { "X-Live": "1" } });
+  if (!r.ok) { el("said").textContent = await r.text(); return; }
+  await list_objects();
+  if (![...el("object").options].some(x => x.value === o)) delete objects[o];
+  choose(false);
+};
+el("save").onclick = () => send("save", "saving");
+// the full-size photo is made beside the window, which stays usable
+el("full").onclick = async () => {
+  el("said").textContent = "making the full-size photo";
+  const r = await fetch("/full?" + query(), { headers: { "X-Live": "1" } });
+  const folder = await r.text();
+  if (!r.ok) { el("said").textContent = folder; return; }
+  for (;;) {
+    await new Promise(done => setTimeout(done, 700));
+    const job = (await (await fetch("/api/state", { headers: { "X-Live": "1" } })).json()).job;
+    if (!job.running) { el("said").textContent = job.ok ? "written to " + folder : job.log.slice(-3).join(" "); return; }
+  }
+};
+el("reset").onclick = () => { names.forEach(n => el(n).value = 0); objects = {}; choose(false); commit(); };
+el("clear").onclick = () => { delete objects[el("object").value]; choose(false); commit(); };
+// a switched-off screen mirrors the room: take most of the colour out of the chosen object
+el("screen").onclick = () => {
+  const o = el("object").value;
+  if (!o) return;
+  objects[o] = { ...(objects[o] || {}), colour: -0.8 };
+  choose(false); commit();
+};
+el("undo").onclick = () => {
+  if (!past.length) return;
+  last = past.pop();
+  const v = JSON.parse(last);
+  names.forEach(n => el(n).value = v[n] || 0);
+  objects = v.objects || {};
+  el("undo").disabled = !past.length;
+  choose(false);
+};
+const compare = on => { if (comparing !== on) { comparing = on; draw(); } };
+el("before").onpointerdown = e => { el("before").setPointerCapture(e.pointerId); compare(true); };
+el("before").onpointerup = el("before").onpointercancel = () => compare(false);
+// copying changes other photos, so it takes a second press
+let sure;
+el("copy").onclick = () => {
+  if (!sure) {
+    el("copy").textContent = "Sure?";
+    sure = setTimeout(() => { sure = 0; el("copy").textContent = "Copy all"; }, 3000);
+    return;
+  }
+  clearTimeout(sure); sure = 0; el("copy").textContent = "Copy all";
+  send("copy", "copying");
+};
+let seen = "";
+async function tick() {
+  try {
+    const l = await (await fetch("/list")).json();
+    el("back").hidden = !l.wizard;
+    // the photo asked for in the address is opened first
+    const chosen = el("photo").value || decodeURIComponent(location.hash.slice(1));
+    if (l.photos.join() !== [...el("photo").options].map(o => o.value).join()) {
+      el("photo").replaceChildren(...l.photos.map(p => new Option(p)));
+      if (l.photos.includes(chosen)) el("photo").value = chosen;
+      if (l.photos.length) open_photo();
+    }
+    if (l.steps.join() !== seen) {
+      seen = l.steps.join();
+      const src = f => "/step?file=" + encodeURIComponent(f);
+      const last = l.steps[l.steps.length - 1];
+      el("step").src = last ? src(last) : "";
+      el("newest").textContent = last ? "Newest step: " + last.slice(5, -4) : "Steps appear here during a run with --watch";
+      el("steps").replaceChildren(...l.steps.slice(-40).reverse().map(f => {
+        const fig = document.createElement("figure"), img = new Image(), cap = document.createElement("figcaption");
+        img.src = src(f); cap.textContent = f.slice(5, -4); fig.append(img, cap); return fig;
+      }));
+    }
+  } catch (e) {}
+  setTimeout(tick, 2000);
+}
+tick();
+</script>

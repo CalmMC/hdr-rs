@@ -1,0 +1,3 @@
+# the program is built for the processor of the machine that runs it (AVX2 and the like)
+[build]
+rustflags = ["-C", "target-cpu=native"]

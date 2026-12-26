@@ -1,0 +1,79 @@
+{
+ "_about": "Sliders for the real-estate look; keys starting with _ are explanations.",
+ "_Basic.Exposure_wall_level": "target brightness of white walls (0-1 sRGB)",
+ "wall": 0.8,
+ "_Basic.Highlights": "highlight compression slope (lower = darker highlights/windows)",
+ "hl": 0.6,
+ "_Basic.Whites_cap": "max stops above wall level after compression",
+ "cap": 0.4,
+ "_Basic.Shadows": "shadow lift slope (1.0 = none, lower = brighter shadows)",
+ "shadows": 0.78,
+ "_Basic.Contrast": "S-curve strength",
+ "contrast": 0.16,
+ "_Basic.Texture_detail": "local detail gain in the tone map",
+ "detail": 1.05,
+ "_Basic.Clarity": "midtone local contrast (halo-limited)",
+ "clarity": 0.25,
+ "_Basic.Vibrance": "boost for low-chroma colours",
+ "vibrance": 0.32,
+ "_Basic.Saturation": "global chroma multiplier",
+ "saturation": 1.15,
+ "_Detail.Sharpening": "unsharp amount (halo-limited)",
+ "sharpen": 0.55,
+ "_Detail.Noise_reduction": "luminance NR, strongest in shadows and windows",
+ "nr": 0.7,
+ "_Optics.Remove_chromatic_aberration": "defringe strength on bright edges",
+ "defringe": 0.85,
+ "_Masking.Window_pull": "window local contrast and roll-off",
+ "window": 0.25,
+ "_Masking.Window_deblock": "edge-preserving smoothing of the window view (fixes blockiness)",
+ "win_dn": 0.3,
+ "_Masking.Floor_reflections": "neutralise blue reflections on glossy floors",
+ "reflections": 0.9,
+ "_Effects.Dehaze": "window dehaze (dark channel, windows only) + light global black-point/saturation lift; 0 = off",
+ "dehaze": 0.5,
+ "_HSL.Color_mixer": "per colour band: hue = degrees shift, sat/lum = -1..1. Bands: red orange yellow green aqua blue purple magenta",
+ "hsl": {
+  "red": {
+   "hue": 0,
+   "sat": 0,
+   "lum": 0
+  },
+  "orange": {
+   "hue": 0,
+   "sat": 0,
+   "lum": 0
+  },
+  "yellow": {
+   "hue": 0,
+   "sat": 0,
+   "lum": 0
+  },
+  "green": {
+   "hue": 0,
+   "sat": 0,
+   "lum": 0
+  },
+  "aqua": {
+   "hue": 0,
+   "sat": -0.1,
+   "lum": 0
+  },
+  "blue": {
+   "hue": 0,
+   "sat": 0,
+   "lum": 0
+  },
+  "purple": {
+   "hue": 0,
+   "sat": 0,
+   "lum": 0
+  },
+  "magenta": {
+   "hue": 0,
+   "sat": 0,
+   "lum": 0
+  }
+ },
+ "view_level": 0.62
+}
