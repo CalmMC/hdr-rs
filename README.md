@@ -4,6 +4,42 @@ Turns bracketed interior photos into finished real-estate pictures, automaticall
 exposures, keeps the view through the windows, straightens the lens and the verticals, cleans colour casts, and then
 lets you adjust the whole photo or single objects. Nothing is uploaded anywhere.
 
+## Why I made it
+
+Not thrilled about it, but sometimes a client lowballs you and there's no other offer on the table.
+
+So I vibe coded this over a weekend. It's basically a mashup of free tools and models that turns bracketed interior
+shots into finished photos on your own PC. It also speaks MCP, so you can connect the AI of your choice and have it help
+out.
+
+What it can do:
+
+- Find the brackets in a folder and merge them automatically, a whole set at a time
+- Keep the view through the windows
+- Correct lens distortion and straighten verticals
+- Clean up colour casts and light fittings
+- Let you adjust the whole photo or single objects (walls, furniture and so on)
+- Apply looks and LUTs
+- Export full-size JPEGs, or PSDs if you want to finish in Photoshop
+- Run fully on your computer, so your photos aren't uploaded by the app
+
+If your client wants same-day turnaround and doesn't care much about HDR quality or how you balance inside and outside
+exposures, this might be useful to you.
+
+## Sample photos
+
+The sample photos show it still misses a bunch of things, but you can have an AI remask and reapply adjustments, or do it
+yourself. These were made with an earlier room model than the one you download now, with some adjustments by hand and by
+AI, so expect your first results to differ. They are resized for this page.
+
+![Living room with tall windows](samples/living-room-1.jpg)
+![Living room with dining table](samples/living-room-2.jpg)
+![Bedroom](samples/bedroom.jpg)
+![Studio with bed and kitchen](samples/studio.jpg)
+![Kitchen](samples/kitchen.jpg)
+
+The photos in `samples` are not covered by the MIT licence. All rights reserved.
+
 ## Read this first: one camera, one lens, one computer
 
 hdr-rs was made and tried on one setup only:
