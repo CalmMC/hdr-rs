@@ -2,6 +2,7 @@ mod cache;
 mod camera;
 mod color;
 mod edits;
+mod eomt;
 mod enhance;
 mod fill;
 mod fringe;
@@ -10,6 +11,7 @@ mod geometry;
 mod glass;
 mod gpu;
 mod gui;
+mod heal;
 mod align;
 mod adjust;
 mod live;
@@ -19,6 +21,7 @@ mod masks;
 mod merge;
 mod mcp;
 mod objects;
+mod paint;
 mod panes;
 mod prof;
 mod probe;
@@ -32,6 +35,7 @@ mod review;
 mod segment;
 mod segment_gpu;
 mod settings;
+mod style;
 mod tone;
 mod trace;
 mod trace_gpu;
@@ -131,13 +135,18 @@ struct Options {
     probe: Vec<(usize, usize)>,
     /// a picture after every step
     watch: bool,
+    /// the profile photos start from, unless a photo has its own
+    style: Option<String>,
+    /// only make the pictures a profile needs in the cache; no finished files are written
+    prepare: bool,
 }
 
 const USAGE: &str = "usage: hdr-rs            (the step-by-step page)
        hdr-rs open <folder or .hdrproj> | project <folder> | <input folder> <output folder> [--only name,name] [--jobs n] [--lamps clean|original|off]
-              [--config dir] [--cache dir] [--fresh] [--masks] [--psd] [--draft] [--probe x,y;x,y] [--watch]
+              [--config dir] [--cache dir] [--fresh] [--masks] [--psd] [--draft] [--probe x,y;x,y] [--watch] [--style name] [--prepare]
        hdr-rs live <input folder> <output folder>   (sliders in a page on this computer)
        hdr-rs mcp <input folder> <output folder>    (the same as tools for an assistant)
+       hdr-rs style <folder of JPEGs> <new folder> <style name>
        hdr-rs serve   (stays open with the models loaded: one run per line, the same arguments; `quit` ends)
   hand corrections to masks are read from <output folder>/edits";
 
@@ -158,6 +167,8 @@ fn options(args: Vec<String>) -> Result<Options> {
         draft: false,
         probe: Vec::new(),
         watch: false,
+        style: None,
+        prepare: false,
     };
     while let Some(a) = args.next() {
         let mut value = || args.next().with_context(|| format!("{a} needs a value"));
@@ -172,6 +183,8 @@ fn options(args: Vec<String>) -> Result<Options> {
             "--psd" => o.psd = true,
             "--draft" => o.draft = true,
             "--watch" => o.watch = true,
+            "--style" => o.style = Some(value()?),
+            "--prepare" => o.prepare = true,
             "--probe" => o.probe = probe::parse(&value()?)?,
             _ if a.starts_with("--") => bail!("unknown option {a}\n{USAGE}"),
             _ => paths.push(PathBuf::from(a)),
@@ -278,7 +291,12 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
     // what an earlier start of this same run got done before the graphics card was reset
     let (developed_before, finished_before) = (recover::developed(), recover::finished());
     if let Ok(list) = std::fs::read_to_string(o.output.join("review.txt")) {
-        review::carry(&list, &finished_before);
+        // a run of a few photos keeps what the review said of the others
+        let mut kept = finished_before.clone();
+        if !o.only.is_empty() {
+            kept.extend(list.lines().filter_map(|l| l.split_once("  [").map(|p| p.0.to_string())).filter(|n| !o.only.contains(n)));
+        }
+        review::carry(&list, &kept);
     }
     watch::set(o.watch.then(|| o.output.join("steps")));
     let gpu = gpu::init()?;
@@ -294,6 +312,11 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
         } else if o.only.is_empty() && skip.lines().any(|line| line.trim() == name) {
             println!("skipped, listed in skip.txt: {name}");
         } else if o.only.is_empty() || o.only.contains(&name) {
+            brackets.push((name, g));
+        } else if !skip.lines().any(|line| line.trim() == name)
+            // the set's targets come from all its photos, also when only some are finished
+            && cache::key(&g, &set).is_ok_and(|key| cache::meta(&o.output.join("_cache"), &name, &key, false).is_some() && o.cache.is_none())
+        {
             brackets.push((name, g));
         }
     }
@@ -377,7 +400,7 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
     println!("set targets: lightness {:.1}, chroma {:.1}; walls {:?}", target.0, target.1, rooms);
 
     // pass 2: finish
-    let work: Vec<_> = photos.iter().zip(&looked).collect();
+    let work: Vec<_> = photos.iter().zip(&looked).filter(|(p, _)| o.only.is_empty() || o.only.contains(&p.0)).collect();
     let count = AtomicUsize::new(0);
     let written = each(&work, jobs, |((name, meta), (tiled, wall))| {
         prof::photo(name);
@@ -387,6 +410,38 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
         }
         anyhow::ensure!(!gpu::lost(), "not tried: the graphics card was reset");
         let t = Instant::now();
+        let mut own_values = adjust::load(output, name)?;
+        let chosen = match &own_values.look.style {
+            Some(own) if !o.prepare => own.clone(),
+            _ => o.style.clone().unwrap_or_default(),
+        };
+        // usually the profile goes on the finished picture, under the adjustments; only when asked, or when its
+        // pictures are being prepared, before the clean-ups
+        own_values.look.early |= o.prepare;
+        own_values.look.style = Some(chosen.clone());
+        let before = if own_values.look.early { chosen.as_str() } else { "" };
+        let profile = (!before.is_empty()).then(|| style::named(before)).transpose()?;
+        let tag = style::tag(before)?;
+        if o.prepare && live::prepared(cache_dir, name, &tag) {
+            let n = count.fetch_add(1, Ordering::Relaxed) + 1;
+            println!("[{n}/{}] finished {name}: already prepared", work.len());
+            return Ok(PathBuf::new());
+        }
+        // the profile goes on the developed, set-matched photo, before any of our clean-ups. Objects are found on the
+        // photo without it, so that they are the same whichever profile is chosen.
+        let styled = |picture: &mut img::Rgb| {
+            if let Some(p) = &profile {
+                style::apply(picture, Some(p), 1.0, 0.0, 0.0);
+            }
+        };
+        let under = |lab: [img::Plane; 3]| -> [img::Plane; 3] {
+            if profile.is_none() {
+                return lab;
+            }
+            let mut rgb = color::from_lab(&lab);
+            styled(&mut rgb);
+            color::to_lab(&rgb)
+        };
         let (rgb, window) = if o.draft { cache::load_small(cache_dir, name)? } else { cache::load(cache_dir, name)? };
         let lab = finish::match_set(&rgb, meta.stats, target);
         drop(rgb);
@@ -423,7 +478,6 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
         let wanted = o.psd || o.draft || segment::shared().is_some() || window_fix.is_some() || far_fix.is_some();
         // drafts are small: they work from the small copies of the layers
         let layers = wanted.then(|| if o.draft { cache::load_layers_small(cache_dir, name) } else { cache::load_layers(cache_dir, name) }).transpose()?;
-        let own_values = adjust::load(output, name)?;
         // the things in the room are found on a draft-sized copy, so drafts and full runs get the same masks
         let mut things = if let Some(seg) = segment::shared().filter(|_| layers.is_some()) {
             let base = color::from_lab(&lab);
@@ -456,9 +510,11 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
                 if let Some(fix) = &far_fix {
                     fix.apply(&mut far);
                 }
-                let room = finish::match_set(&room, meta.stats, target);
-                let balcony = color::from_lab(&finish::match_set(&balcony, meta.stats, target));
-                let background = color::from_lab(&finish::match_set(&background, meta.stats, target));
+                let room = under(finish::match_set(&room, meta.stats, target));
+                let mut balcony = color::from_lab(&finish::match_set(&balcony, meta.stats, target));
+                let mut background = color::from_lab(&finish::match_set(&background, meta.stats, target));
+                styled(&mut balcony);
+                styled(&mut background);
                 let room_plain = color::from_lab(&room);
                 if let Some(things) = &mut things {
                     // decided at draft size, then carried to this size
@@ -494,6 +550,7 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
                 (mix(&room_plain), mix(&room_done), regions, Some((room_done, balcony, m, background, behind, room_plain)))
             }
             None => {
+                let lab = under(lab);
                 let plain = color::from_lab(&lab);
                 let (out, regions) = finish::finish(lab, &window, target_room, own_l, *tiled, &fix);
                 (plain, out, regions, None)
@@ -547,9 +604,9 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
                         flat = camera::lay(&flat, c);
                     }
                     probe::result(&flat);
-                    live::keep(cache_dir, name, "preview", &flat, glass)?;
+                    live::keep(cache_dir, name, &format!("preview{tag}"), &flat, glass)?;
                     let unadjusted = (!own_values.untouched()).then(|| flat.clone());
-                    flat = adjust::lay(gpu, &flat, glass, &named, &own_values)?;
+                    flat = adjust::lay(gpu, &flat, Some(&plain_img), glass, &named, &own_values)?;
                     let adjusted = unadjusted.is_some().then(|| flat.clone());
                     io::save_jpeg(&preview, &flat, 90)?;
                     let view = parts.as_ref().map(|(_, balcony, _, background, behind, _)| -> img::Rgb {
@@ -606,11 +663,21 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
         drop(t_edges);
         let t_keep = prof::span("stage keep ready and preview");
         // kept so that a later change of settings only has to lay them on again, at full size and in the small preview
-        live::keep(cache_dir, name, "ready", &out, glass)?;
+        live::keep(cache_dir, name, &format!("ready{tag}"), &out, glass)?;
         let small_glass = shrink(glass);
-        live::keep(cache_dir, name, "preview", &std::array::from_fn(|c| shrink(&out[c])), &small_glass)?;
+        live::keep(cache_dir, name, &format!("preview{tag}"), &std::array::from_fn(|c| shrink(&out[c])), &small_glass)?;
         drop(t_keep);
-        let out = adjust::lay(gpu, &out, glass, &named, &own_values)?;
+        if o.prepare {
+            let n = count.fetch_add(1, Ordering::Relaxed) + 1;
+            println!("[{n}/{}] finished {name} with {} in {:.1?}", work.len(), if chosen.is_empty() { "no profile" } else { &chosen }, t.elapsed());
+            return Ok(PathBuf::new());
+        }
+        // the room as it was before the window view and the clean-ups, for the `original` setting
+        let original = parts.as_ref().map_or(&plain_img, |p| &p.5);
+        io::save_jpeg(&cache_dir.join(format!("{name}.plain.jpg")), original, 95)?;
+        io::save_jpeg(&cache_dir.join(format!("{name}.plain.small.jpg")), &std::array::from_fn(|c| shrink(&original[c])), 95)?;
+        let out = adjust::lay(gpu, &out, Some(original), glass, &named, &own_values)?;
+        let out = adjust::crop(&out, own_values.crop);
         probe::result(&out);
         let preview = save("final_toggled", &out)?;
         if o.psd
@@ -659,12 +726,14 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
         }
     }
     prof::report();
-    if let Some(list) = review::text() {
+    if let Some(list) = review::text().filter(|_| !o.prepare) {
         std::fs::write(output.join("review.txt"), &list)?;
         println!("{}", list.lines().next().unwrap_or_default());
     }
     let kind = if o.draft { "draft" } else { "final_toggled" };
-    contact_sheet(&previews, &output.join(kind).join("contact_sheet.jpg"))?;
+    if o.only.is_empty() && !o.prepare {
+        contact_sheet(&previews, &output.join(kind).join("contact_sheet.jpg"))?;
+    }
     println!("{} photos in {:.0?} -> {}", previews.len(), start.elapsed(), output.display());
     if !failed.is_empty() {
         bail!("{} failed:\n{}", failed.len(), failed.join("\n"));
@@ -706,6 +775,12 @@ fn main() -> Result<()> {
         println!("{}: {} sets", file.display(), sets.len());
         return Ok(());
     }
+    if let [cmd, input, output, name] = a.as_slice()
+        && cmd == "style"
+    {
+        println!("{} photos -> {output}", style::folder_to(Path::new(input), Path::new(output), name)?);
+        return Ok(());
+    }
     match a.first().map(String::as_str) {
         Some("live") => return recover::after(live_window(a[1..].to_vec()), &a, None),
         Some("full") => return recover::after(full_size(a[1..].to_vec()), &a, Some(recover::TRIES)),
@@ -729,16 +804,18 @@ fn full_size(args: Vec<String>) -> Result<()> {
     let mut o = options(args)?;
     let [name] = o.only.as_slice() else { bail!("name one photo with --only") };
     let cache = o.cache.clone().unwrap_or_else(|| o.output.join("_cache"));
-    let made = |kind: &str| std::fs::metadata(cache.join(format!("{name}.{kind}.bin"))).and_then(|m| m.modified()).ok();
-    if let (Some(ready), Some(preview)) = (made("ready"), made("preview"))
-        && ready + std::time::Duration::from_secs(60) >= preview
-    {
+    let settings = adjust::load(&o.output, name)?;
+    let mut settings = settings;
+    settings.look.style = settings.look.style.take().or_else(|| o.style.clone());
+    let tag = style::tag(if settings.look.early { settings.look.style.as_deref().unwrap_or_default() } else { "" })?;
+    if live::prepared(&cache, name, &tag) {
         let gpu = gpu::init()?;
-        let (picture, glass) = cache::read_picture(&cache.join(format!("{name}.ready.bin")))?;
-        let out = adjust::lay(gpu, &picture, &glass, &live::masks(&cache, &o.output, name)?, &adjust::load(&o.output, name)?)?;
+        let (picture, glass) = cache::read_picture(&cache.join(format!("{name}.ready{tag}.bin")))?;
+        let original = settings.restores().then(|| adjust::original(&cache, name, false)).transpose()?;
+        let out = adjust::lay(gpu, &picture, original.as_ref(), &glass, &live::masks(&cache, &o.output, name)?, &settings)?;
         let folder = o.output.join("final_toggled");
         std::fs::create_dir_all(&folder)?;
-        return io::save_jpeg(&folder.join(format!("{name}.jpg")), &out, 95);
+        return io::save_jpeg(&folder.join(format!("{name}.jpg")), &adjust::crop(&out, settings.crop), 95);
     }
     o.draft = false;
     start(&o)
@@ -751,7 +828,7 @@ fn live_window(args: Vec<String>) -> Result<()> {
     // options are passed on to what the page starts; the two folders are not options
     let mut rest = args.into_iter();
     while let Some(a) = rest.next() {
-        if ["--cache", "--config", "--lamps", "--jobs"].contains(&a.as_str()) {
+        if ["--cache", "--config", "--lamps", "--jobs", "--style"].contains(&a.as_str()) {
             app.extra.push(a);
             app.extra.extend(rest.next());
         }

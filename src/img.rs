@@ -1,5 +1,5 @@
 //! Float image planes and the filters the pipeline needs. Border handling and kernel sizes follow OpenCV so the
-//! tuned settings keep their meaning. Rows are processed in parallel.
+//! tuned settings from the Python version keep their meaning. Rows are processed in parallel.
 
 use rayon::prelude::*;
 
@@ -195,7 +195,7 @@ fn gauss_exact(p: &Plane, sx: f32, sy: f32) -> Plane {
     convolve_cols(&convolve_rows(p, &kernel(sx)), &kernel(sy))
 }
 
-/// Gaussian blur; wide ones run on a reduced copy.
+/// Gaussian blur; wide ones run on a reduced copy (same rule as the Python fastops.gauss).
 pub fn gauss(p: &Plane, sigma: f32) -> Plane {
     let _t = crate::prof::span("filter gauss");
     const FULL_BELOW: f32 = 6.0;

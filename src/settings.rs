@@ -1,4 +1,4 @@
-//! Look settings, read from two JSON files (preset and lens profile).
+//! Look settings: the same JSON files the Python version reads (preset and lens profile).
 
 use anyhow::{Context, Result};
 use serde_json::Value;

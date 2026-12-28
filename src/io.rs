@@ -16,6 +16,8 @@ pub struct Shot {
     /// Size of the picture, for the memory it will need.
     pub pixels: u64,
     taken: String,
+    /// how long the shutter was open, in seconds
+    open: f64,
     lens_key: (String, String),
 }
 
@@ -54,13 +56,17 @@ impl Shot {
             },
             orientation: field(Tag::Orientation).and_then(|f| f.value.get_uint(0)).unwrap_or(1),
             taken: text(Tag::DateTimeOriginal),
+            open: data.get_field(Tag::ExposureTime, In::PRIMARY).map_or(0.0, |f| match &f.value {
+                Value::Rational(v) if !v.is_empty() && v[0].denom != 0 => v[0].to_f64(),
+                _ => 0.0,
+            }),
             lens_key: (text(Tag::FNumber), text(Tag::FocalLength)),
         })
     }
 
     #[cfg(test)]
     pub fn synthetic(path: PathBuf, ev: f32) -> Shot {
-        Shot { path, ev, focal35: 16.0, orientation: 1, pixels: 2_160_000, taken: String::new(), lens_key: Default::default() }
+        Shot { path, ev, focal35: 16.0, orientation: 1, pixels: 2_160_000, taken: String::new(), open: 0.0, lens_key: Default::default() }
     }
 
     pub fn is_jpeg(&self) -> bool {
@@ -105,14 +111,37 @@ pub fn brackets(folder: &Path) -> Result<Vec<Vec<Shot>>> {
     let mut groups: Vec<Vec<Shot>> = Vec::new();
     for s in shots {
         match groups.last_mut() {
-            Some(g) if !g.iter().any(|x| x.ev == s.ev) && g[0].lens_key == s.lens_key => g.push(s),
+            Some(g) if !g.iter().any(|x| x.ev == s.ev) && g[0].lens_key == s.lens_key && !pause(g.last().expect("group"), &s) => g.push(s),
             _ => groups.push(vec![s]),
         }
+    }
+    // a frame left on its own among real brackets (the rest of its set was deleted) is not a view of anything
+    if groups.iter().any(|g| g.len() > 1) {
+        groups.retain(|g| {
+            if g.len() == 1 {
+                println!("left out {}: a single frame that belongs to no bracket", g[0].path.display());
+            }
+            g.len() > 1
+        });
     }
     for g in &mut groups {
         g.sort_by(|a, b| a.ev.total_cmp(&b.ev));
     }
     Ok(groups)
+}
+
+/// The seconds of the day a `YYYY:MM:DD HH:MM:SS` time says.
+fn seconds(taken: &str) -> Option<(&str, f64)> {
+    let (day, time) = taken.split_once(' ')?;
+    let mut parts = time.split(':').map(|p| p.parse::<f64>().ok());
+    Some((day, parts.next()?? * 3600.0 + parts.next()?? * 60.0 + parts.next()??))
+}
+
+/// Whether so long passed between two frames that they cannot be of one bracket: the camera takes one straight after
+/// another, so only the two exposures and a moment for saving lie between them.
+fn pause(before: &Shot, after: &Shot) -> bool {
+    let (Some((day, from)), Some((later, to))) = (seconds(&before.taken), seconds(&after.taken)) else { return false };
+    day == later && to - from > before.open + after.open + 20.0
 }
 
 /// Name of a bracket: the stem of its first file in natural order.
@@ -254,4 +283,17 @@ pub fn save_mask(path: &Path, m: &Plane) -> Result<()> {
     let buf: Vec<u8> = m.d.par_iter().map(|&v| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8).collect();
     image::GrayImage::from_raw(m.w as u32, m.h as u32, buf).expect("buffer size").save(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod grouping {
+    use super::*;
+
+    #[test]
+    fn a_long_pause_ends_a_bracket_but_long_shutters_do_not() {
+        let shot = |taken: &str, open: f64| Shot { path: "a.arw".into(), ev: 0.0, focal35: 16.0, orientation: 1, pixels: 1, taken: taken.into(), open, lens_key: Default::default() };
+        assert!(pause(&shot("2026:01:01 13:22:05", 0.025), &shot("2026:01:01 13:24:20", 30.0)));
+        assert!(!pause(&shot("2026:01:01 13:24:45", 0.125), &shot("2026:01:01 13:25:15", 30.0)));
+        assert!(!pause(&shot("", 0.1), &shot("", 0.1)));
+    }
 }

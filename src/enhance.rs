@@ -1,5 +1,5 @@
 //! Enhance stage: window dehaze, noise reduction, defringe, clarity, window pull, floor reflections, cast removal,
-//! colour, sharpening.
+//! colour, sharpening. Faithful port of the Python `enhance`.
 
 use crate::color::{from_lab, to_lab};
 use crate::img::*;

@@ -28,7 +28,7 @@ that licence asks that they can rebuild it with their own copy of `rawler`; publ
 
 | Model | From | Licence |
 |---|---|---|
-| SegFormer-B2 (ADE20K) | NVIDIA | [NVIDIA Source Code License](https://github.com/NVlabs/SegFormer/blob/master/LICENSE): **research and evaluation only, no commercial use** |
+| EoMT-L, ADE20K, on DINOv2 | TU/e Mobile Perception Systems; Meta | marked MIT; trained on non-commercial pictures |
 | MobileSAM | Chaoning Zhang et al.; converted for Candle by lmz | Apache-2.0 |
 
 ## Pulled in by the above

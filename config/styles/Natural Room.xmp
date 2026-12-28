@@ -1,0 +1,15 @@
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <!-- Natural Room: close to what was there. Written for hdr-rs; MIT, as the rest of the project. -->
+  <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal"
+   crs:Contrast2012="+4"
+   crs:Highlights2012="-15"
+   crs:Shadows2012="+8"
+   crs:Whites2012="+6"
+   crs:Blacks2012="-6"
+   crs:Clarity2012="+4"
+   crs:Vibrance="+5"
+   crs:Saturation="0"
+  />
+ </rdf:RDF>
+</x:xmpmeta>

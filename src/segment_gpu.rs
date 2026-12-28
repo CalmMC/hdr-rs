@@ -162,6 +162,15 @@ impl Network {
         Ok(out)
     }
 
+    /// Each row of `q` looks at all rows of `k` and takes that mix of `v`, in `heads` separate parts.
+    pub(crate) fn attention(&self, encoder: &mut wgpu::CommandEncoder, q: &Map, k: &Map, v: &Map, heads: usize) -> Map {
+        let out = self.map(q.w, q.h, q.c);
+        let binds = [(0, &q.buffer), (1, &k.buffer), (2, &out.buffer), (4, &v.buffer)];
+        let params = [(q.w * q.h) as u32, (k.w * k.h) as u32, q.c as u32, heads as u32, 0, 0, 0, 0, 0, 0];
+        self.run(encoder, "attention", &binds, params, ((q.w * q.h).div_ceil(64), heads));
+        out
+    }
+
     pub(crate) fn submit(&self, encoder: wgpu::CommandEncoder) -> Result<()> {
         self.gpu.queue.submit([encoder.finish()]);
         self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None })?;
@@ -189,10 +198,7 @@ impl Network {
         };
         let key = self.linear(&mut e, &reduced, &format!("{attention}.key"))?;
         let value = self.linear(&mut e, &reduced, &format!("{attention}.value"))?;
-        let mixed = self.map(x.w, x.h, x.c);
-        let binds = [(0, &query.buffer), (1, &key.buffer), (2, &mixed.buffer), (4, &value.buffer)];
-        let params = [(x.w * x.h) as u32, (key.w * key.h) as u32, x.c as u32, heads as u32, 0, 0, 0, 0, 0, 0];
-        self.run(&mut e, "attention", &binds, params, ((x.w * x.h).div_ceil(64), heads));
+        let mixed = self.attention(&mut e, &query, &key, &value, heads);
         let projected = self.linear(&mut e, &mixed, &format!("{name}.attention.output.dense"))?;
         let values = x.w * x.h * x.c;
         self.each(&mut e, "add", &[(0, &projected.buffer), (2, &x.buffer)], values, x.c, 0.0);
@@ -283,7 +289,7 @@ impl Network {
     }
 
     pub(crate) fn input(&self, values: &[f32], w: usize, h: usize, c: usize) -> Map {
-        let buffer = self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(values), usage: wgpu::BufferUsages::STORAGE });
+        let buffer = self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(values), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC });
         Map { buffer, w, h, c }
     }
 

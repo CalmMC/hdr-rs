@@ -1,3 +1,3 @@
-# the program is built for the processor of the machine that runs it (AVX2 and the like)
+# AVX2 and the like, which processors since about 2014 have. Use "target-cpu=native" to tune it to your own.
 [build]
-rustflags = ["-C", "target-cpu=native"]
+rustflags = ["-C", "target-cpu=x86-64-v3"]

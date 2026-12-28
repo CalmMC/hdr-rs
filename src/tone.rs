@@ -1,5 +1,5 @@
 //! Wall-based white balance, window mask, halo-free room tone map, window view layer and lamp layer.
-//! Tone mapping and the window view.
+//! Faithful port of the Python stage B/C.
 
 use crate::color::{encode, lum, lum_plane};
 use crate::img::*;

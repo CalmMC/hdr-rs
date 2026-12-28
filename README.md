@@ -4,24 +4,46 @@ Turns bracketed interior photos into finished real-estate pictures, automaticall
 exposures, keeps the view through the windows, straightens the lens and the verticals, cleans colour casts, and then
 lets you adjust the whole photo or single objects. Nothing is uploaded anywhere.
 
+## Read this first: one camera, one lens, one computer
+
+hdr-rs was made and tried on one setup only:
+
+| | |
+|---|---|
+| Camera | Sony A7 III |
+| Lens | Samyang AF 16mm F2.8 FE |
+| Graphics card | NVIDIA GeForce RTX 2060, 6 GB |
+| Processor | Intel Core i5-10300H |
+| Memory | 16 GB |
+| System | Windows 11 |
+
+**We have no other cameras, lenses, graphics cards or processors to test on.** Another setup may work, or may not.
+If you try one, please open an issue saying what you used and what happened, or fork the project and fix it.
+
 ## What you need
 
 - Windows 10 or 11, 64-bit.
-- A graphics card with Vulkan or DirectX 12. Developed on an RTX 2060 with 6 GB.
-- Memory: about 6 GB free for each 24-megapixel photo worked on at once. Developed with 16 GB.
+- A processor with AVX2 (most made since about 2014).
+- A graphics card with Vulkan or DirectX 12, ideally 6 GB or more.
+- Memory: about 6 GB free for each 24-megapixel photo worked on at once.
+- About 1.3 GB of downloads for the models, and several GB for the build tools if you do not have them.
 - Photos: exposure brackets as Sony ARW or JPEG. A new bracket starts when an exposure value repeats or the aperture
   or focal length changes.
-- To build: [Rust](https://rustup.rs) 1.90 or newer and the
-  [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
 
 ## Install
+
+Download or clone this folder, then double-click `setup.cmd`. It offers to install Rust and the C++ Build Tools if
+they are missing, builds the program, and runs `get-models.ps1`, which shows the model licences and asks before it
+downloads them.
+
+By hand:
 
 ```powershell
 cargo build --release
 ```
-
-Then fetch the model files as described in [MODELS.md](MODELS.md). Build it on the computer that will run it: the
-build is tuned to that computer's processor (see `.cargo/config.toml` to change this).
+```powershell
+powershell -ExecutionPolicy Bypass -File get-models.ps1
+```
 
 The program looks for `config` and `models` beside itself and in the folders above it, so it runs from
 `target\release` as it is.
@@ -56,6 +78,8 @@ hdr-rs mcp  <originals> <results>    the adjusting tools over MCP, for an AI ass
 hdr-rs project <folder>              write or update a project file
 ```
 
+To have an AI assistant run a whole set, see [CONNECT_AI.md](CONNECT_AI.md).
+
 Options for processing: `--only a,b`, `--jobs n`, `--lamps clean|original|off`, `--config dir`, `--fresh`, `--psd`,
 `--draft`, `--watch`.
 
@@ -64,10 +88,22 @@ Options for processing: `--only a,b`, `--jobs n`, `--lamps clean|original|off`, 
 This is a working tool, not a finished product.
 
 - Windows only, and ARW or JPEG only.
-- The included lens profile is for one 16 mm lens. Other focal lengths are left uncorrected.
+- The included lens profile is for one 16 mm lens. It is used only for photos taken at 16 mm, so another 16 mm lens
+  would be corrected wrongly: remove or replace `config/lens_profile.json`. Other focal lengths are left uncorrected.
 - Results have been judged on a few shoots from one camera. Expect faults, mostly in mirrors, at the edges of window
   masks, in strongly tinted bathrooms and on some patterned surfaces. Look at each photo before you publish it.
-- The room model's licence forbids commercial use (see [MODELS.md](MODELS.md)).
+- The room model is new in this version. It was compared with the earlier one on ten photos of one apartment, and
+  several clean-up thresholds were tuned with the earlier one.
+- Known faults, seen in full runs on test photos: a small pink appliance (a toaster) was washed out to nearly white,
+  and a bathroom mirror and shower glass kept a yellow tint. Retuning the clean-ups for the new room model may help,
+  but that has not been tried.
+- Finding objects takes several seconds a photo, more without a capable graphics card.
+- The room model was trained on pictures offered for non-commercial research only (see [MODELS.md](MODELS.md)).
+
+## Where to help
+
+Other cameras and lenses (RAW formats, lens profiles), AMD and Intel graphics, macOS and Linux, faster object
+finding, ready-made downloads, and faults in your own rooms. Fork it, change it, send it back.
 
 ## Tests
 
@@ -79,8 +115,25 @@ The tests use pictures they draw themselves. Some need a graphics card.
 
 ## Credits
 
-Written with [Claude](https://claude.com/claude-code), by Anthropic. Built on the libraries and models listed in
-[THIRD_PARTY.md](THIRD_PARTY.md).
+Written with [Claude](https://claude.com/claude-code), by Anthropic. What it stands on:
+
+- [Candle](https://github.com/huggingface/candle) (Hugging Face) runs the models, with the shaders of this project on
+  the graphics card.
+- [EoMT](https://github.com/tue-mps/eomt) (TU/e) and [DINOv2](https://github.com/facebookresearch/dinov2) (Meta): the
+  room model. `src/eomt.rs` is a new Rust version of the network's steps.
+- [MobileSAM](https://github.com/ChaoningZhang/MobileSAM), from Meta's Segment Anything: outlining.
+- [ADE20K](https://ade20k.csail.mit.edu/) (MIT CSAIL): the pictures the room model learned from.
+- [rawler](https://github.com/dnglab/dnglab): reading RAW files.
+- [OpenCV](https://opencv.org): several filters are written to behave as OpenCV's do.
+- [ArtyomZemlyak/wall-recolor](https://github.com/ArtyomZemlyak/wall-recolor) (MIT): the idea behind repainting walls
+  while keeping their light and shade. No code was taken.
+- [Pico CSS](https://picocss.com): the page styling.
+- [Clipabay](https://clipabay.com): the three filters in `config/styles` (CC0).
+
+The adjusting page is laid out in the manner of Adobe Lightroom Classic and reads its preset files. It contains
+nothing from Adobe and is not connected with Adobe.
+
+Every library is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Licence
 

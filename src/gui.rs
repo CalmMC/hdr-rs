@@ -42,7 +42,7 @@ struct Job {
 impl Job {
     fn line(&mut self, line: String) {
         // "  name  stage" lines say what is being done; they are shown as such and kept out of the details
-        if let Some(stage) = line.strip_prefix("  ").filter(|s| !s.starts_with(' ') && self.kind == "process") {
+        if let Some(stage) = line.strip_prefix("  ").filter(|s| !s.starts_with(' ') && !self.kind.is_empty()) {
             self.message = stage.split_whitespace().collect::<Vec<_>>().join(" ");
             return;
         }
@@ -136,6 +136,9 @@ impl App {
         if !self.extra.iter().any(|a| a == "--config") && set.output.join("config").join("preset_realestate.json").is_file() {
             all.extend(["--config".into(), text(&set.output.join("config"))]);
         }
+        if let Some(style) = kept["style"].as_str() {
+            all.extend(["--style".into(), style.into()]);
+        }
         all.extend(self.extra.iter().cloned());
         Ok(all)
     }
@@ -147,7 +150,7 @@ impl App {
         let exe = std::env::current_exe()?;
         let job = self.job.clone();
         *job.lock().expect("job") =
-            Job { kind, running: true, total: if kind == "export" { commands.len() } else { 0 }, started: Some(SystemTime::now()), ..Job::default() };
+            Job { kind, running: true, total: if kind == "process" { 0 } else { commands.len() }, started: Some(SystemTime::now()), ..Job::default() };
         std::thread::spawn(move || {
             let mut failed = 0;
             for (i, args) in commands.iter().enumerate() {
@@ -161,7 +164,7 @@ impl App {
                         failed += 1;
                         j.line(format!("{e:#}"));
                     }
-                } else if kind == "export" {
+                } else if kind != "process" {
                     j.finished += 1;
                 }
             }
@@ -177,6 +180,34 @@ impl App {
             };
         });
         Ok(())
+    }
+
+    /// The profile the set was given.
+    pub fn style(&self) -> String {
+        let given = self.extra.iter().position(|a| a == "--style").and_then(|i| self.extra.get(i + 1).cloned());
+        let kept = self.set.as_ref().and_then(|s| read_json(&s.output.join(OPTIONS)));
+        given.or_else(|| kept.and_then(|k| k["style"].as_str().map(str::to_string))).unwrap_or_else(|| {
+            // the starting look when nothing was chosen
+            const USUAL: &str = "Crisp Room";
+            if crate::style::names().iter().any(|n| n == USUAL) { USUAL.to_string() } else { String::new() }
+        })
+    }
+
+    /// Make what each of `styles` needs in the cache, for one photo or the whole set, so that choosing it is instant.
+    pub fn prepare(&self, only: Option<&str>, styles: &[String]) -> Result<()> {
+        let base = self.arguments()?;
+        let commands = styles
+            .iter()
+            .map(|style| {
+                let mut args = base.clone();
+                args.extend(["--style".into(), style.clone(), "--prepare".into()]);
+                if let Some(name) = only {
+                    args.extend(["--only".into(), name.into()]);
+                }
+                args
+            })
+            .collect();
+        self.launch("prepare", commands, |_| Ok(()))
     }
 
     /// The full-size photo of one name, with its saved settings.
@@ -197,7 +228,7 @@ impl App {
             std::fs::write(set.output.join("skip.txt"), lines)?;
         }
         let lamps = if ["original", "off"].contains(&get("lamps")) { get("lamps") } else { "clean" };
-        std::fs::write(set.output.join(OPTIONS), serde_json::to_string_pretty(&json!({ "lamps": lamps }))?)?;
+        std::fs::write(set.output.join(OPTIONS), serde_json::to_string_pretty(&json!({ "lamps": lamps, "style": get("style") }))?)?;
         if let Some(look) = asked.get("look") {
             write_look(&set.output, &serde_json::from_str(look)?)?;
         }
@@ -293,7 +324,7 @@ impl App {
         ensure!(own, "only this program's own page may ask that");
         let value = match path {
             "/api/state" => self.state(),
-            "/api/home" => json!({ "recent": recent(), "system": system(), "look": look_fields() }),
+            "/api/home" => json!({ "recent": recent(), "system": system(), "look": look_fields(), "styles": crate::style::names() }),
             "/api/browse" => browse(get("path"))?,
             "/api/scan" => {
                 let input = PathBuf::from(get("path"));
@@ -490,7 +521,7 @@ fn system() -> Value {
     json!({
         "gpu": crate::gpu::init().map(|g| g.name.clone()).ok(),
         "config": beside(&["config", "preset_realestate.json"]),
-        "segmenter": beside(&["models", "room-segmenter", "model.safetensors"]),
+        "segmenter": crate::segment::FOLDERS.iter().find_map(|m| beside(&["models", m, "model.safetensors"])),
         "tracer": beside(&["models", "mask-tracer", "mobile_sam-tiny-vitt.safetensors"]),
     })
 }

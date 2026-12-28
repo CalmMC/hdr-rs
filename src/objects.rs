@@ -418,9 +418,39 @@ pub fn find(shares: &[Plane]) -> Vec<Object> {
             out.push(Object { name: format!("{name} {number}"), care, mask });
         }
     }
+    join_fragments(&mut out);
     let claimed = out.iter().fold(Plane::new(w, h, 0.0), |acc, o| acc.zip(&o.mask, |a, b| a + b));
     out.push(Object { name: "everything else".into(), care: Care::Rest, mask: claimed.map(|v| (1.0 - v).clamp(0.0, 1.0)) });
     out
+}
+
+/// A small, unsure patch of "bed" or "pillow" with bedding all round it is a part of that bedding, not a thing of its
+/// own: cleaned apart from the rest it would come out as a pale dot on a pillow.
+fn join_fragments(objects: &mut Vec<Object>) {
+    let linen = |o: &Object| o.name.starts_with("bed ") || o.name.starts_with("pillow ");
+    let mut i = 0;
+    while i < objects.len() {
+        let o = &objects[i];
+        let inside: Vec<usize> = (0..o.mask.d.len()).filter(|&k| o.mask.d[k] > 0.3).collect();
+        let sure = inside.iter().map(|&k| o.mask.d[k]).sum::<f32>() / inside.len().max(1) as f32;
+        let mut joined = false;
+        if linen(o) && sure < 0.65 && inside.len() < o.mask.d.len() / 200 {
+            let r = ((inside.len() as f32).sqrt() as usize / 2).max(2);
+            let near = crate::img::box_mean(&o.mask.map(|v| (v > 0.3) as u8 as f32), r);
+            let ring: Vec<usize> = (0..o.mask.d.len()).filter(|&k| near.d[k] > 0.02 && o.mask.d[k] <= 0.3).collect();
+            let held = |p: &Object| ring.iter().filter(|&&k| p.mask.d[k] > 0.3).count();
+            let around = (0..objects.len()).filter(|&j| j != i && linen(&objects[j])).max_by_key(|&j| held(&objects[j]));
+            if let Some(j) = around.filter(|&j| held(&objects[j]) * 10 > ring.len() * 7) {
+                let part = objects[i].mask.clone();
+                objects[j].mask = objects[j].mask.zip(&part, |a, b| (a + b).min(1.0));
+                objects.remove(i);
+                joined = true;
+            }
+        }
+        if !joined {
+            i += 1;
+        }
+    }
 }
 
 /// The smallest outline without dents around the mask (cupboards and mirrors are boxes and panes), filled.
@@ -1217,6 +1247,14 @@ pub fn clear_stains(picture: &mut Rgb, glass: &Plane, objects: &[Object], target
         let yellow = step((b.d[i] - 9.0) / 5.0) * step((a.d[i] + 8.0) / 4.0) * (1.0 - KEPT_WARMTH * cosy.d[i]);
         pink.max(yellow) * (1.0 - step((chroma - 30.0) / 8.0)) * step((l.d[i] - 38.0) / 10.0) * step((around.d[i] - 0.15) / 0.2) * among.d[i] * (1.0 - glass.d[i]) * (1.0 - step((strong.d[i] - 0.2) / 0.2))
     });
+    // lamp light is strongest beside its pale middle, too strong there for the rule above, which would leave a ring
+    // round a neutral oval. On paint it is followed outwards for as long as the colour changes gently
+    let paint = objects.iter().filter(|o| o.name.starts_with("wall") || o.name.starts_with("ceiling")).fold(Plane::new(w, h, 0.0), |acc, o| acc.zip(&at_size(&o.mask, w, h), f32::max));
+    let glow = follow_glow([&l, &a, &b], &stain, &paint.zip(&among, f32::min));
+    let stain = Plane::from_fn(w, h, |x, y| {
+        let i = y * w + x;
+        stain.d[i].max(glow.d[i] * (1.0 - KEPT_WARMTH * cosy.d[i]) * (1.0 - glass.d[i]))
+    });
     let toward = |p: &Plane, t: f32| Plane::from_fn(w, h, |x, y| {
         let i = y * w + x;
         p.d[i] + 0.85 * stain.d[i] * (t - p.d[i])
@@ -1230,6 +1268,32 @@ pub fn clear_stains(picture: &mut Rgb, glass: &Plane, objects: &[Object], target
             }
         }
     }
+}
+
+/// The yellow that carries on from a cleaned patch of paint without a step: from where `stain` is, through `paint`,
+/// as long as neighbours differ little. Anything with a colour of its own begins at an edge, which stops it.
+fn follow_glow(lab: [&Plane; 3], stain: &Plane, paint: &Plane) -> Plane {
+    const STEP: f32 = 3.0; // the largest change between neighbours, on the small copy
+    let (w, h) = (stain.w, stain.h);
+    let (sw, sh) = (540.min(w), (h * 540.min(w) / w).max(1));
+    let small = |p: &Plane| crate::img::resize_linear(p, sw, sh);
+    let [l, a, b] = lab.map(|p| box_mean(&small(p), 1));
+    let (seed, paint) = (small(stain), small(paint));
+    let yellow = |i: usize| b.d[i] > 9.0 && a.d[i] > -8.0 && a.d[i] < 14.0 && a.d[i].hypot(b.d[i]) < 70.0 && l.d[i] > 38.0 && paint.d[i] > 0.5;
+    let mut reached = vec![0.0f32; sw * sh];
+    let mut next: Vec<usize> = (0..sw * sh).filter(|&i| seed.d[i] > 0.5 && paint.d[i] > 0.5).collect();
+    next.iter().for_each(|&i| reached[i] = 1.0);
+    while let Some(i) = next.pop() {
+        let (x, y) = (i % sw, i / sw);
+        for j in [(x > 0).then(|| i - 1), (x + 1 < sw).then(|| i + 1), (y > 0).then(|| i - sw), (y + 1 < sh).then(|| i + sw)].into_iter().flatten() {
+            let change = ((l.d[i] - l.d[j]).powi(2) + (a.d[i] - a.d[j]).powi(2) + (b.d[i] - b.d[j]).powi(2)).sqrt();
+            if reached[j] == 0.0 && yellow(j) && change < STEP {
+                reached[j] = 1.0;
+                next.push(j);
+            }
+        }
+    }
+    crate::img::resize_linear(&box_mean(&Plane::from_vec(sw, sh, reached), 2), w, h)
 }
 
 /// Colour spilt from something strongly blue onto what is beside it, which the object masks cannot tell apart:
@@ -1497,5 +1561,48 @@ mod spill_tests {
         };
         assert!(cleared(6) > -10.0, "the reflection stayed blue");
         assert!(cleared(60) < -25.0, "a blue surface lost its colour");
+    }
+}
+
+#[cfg(test)]
+mod glow_tests {
+    use super::*;
+
+    #[test]
+    fn a_lamp_glow_is_followed_and_a_yellow_thing_is_not() {
+        let (w, h) = (300, 100);
+        // yellow that deepens gently away from a cleaned spot, then a sharp-edged yellow thing
+        let l = Plane::new(w, h, 70.0);
+        let a = Plane::new(w, h, 0.0);
+        let b = Plane::from_fn(w, h, |x, _| match x {
+            0..150 => 12.0 + x as f32 * 0.3,
+            150..200 => 0.0,
+            _ => 55.0,
+        });
+        let seed = Plane::from_fn(w, h, |x, _| (x < 20) as u8 as f32);
+        let got = follow_glow([&l, &a, &b], &seed, &Plane::new(w, h, 1.0));
+        assert!(got.d[50 * w + 130] > 0.9, "glow left");
+        assert!(got.d[50 * w + 250] < 0.01, "thing taken");
+    }
+}
+
+#[cfg(test)]
+mod fragment_tests {
+    use super::*;
+
+    #[test]
+    fn a_weak_patch_of_pillow_inside_bedding_joins_it() {
+        let (w, h) = (200, 200);
+        let square = |x0: usize, x1: usize, v: f32| Plane::from_fn(w, h, |x, y| if (x0..x1).contains(&x) && (x0..x1).contains(&y) { v } else { 0.0 });
+        let hole = square(90, 100, 1.0);
+        let bed = square(40, 160, 0.8).zip(&hole, |b, o| b * (1.0 - 0.5 * o));
+        let mut objects = vec![
+            Object { name: "bed 1".into(), care: Care::White, mask: bed },
+            Object { name: "pillow 1".into(), care: Care::White, mask: square(90, 100, 0.5) },
+            Object { name: "pillow 2".into(), care: Care::White, mask: square(170, 185, 0.9) },
+        ];
+        join_fragments(&mut objects);
+        assert_eq!(objects.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["bed 1", "pillow 2"]);
+        assert!(objects[0].mask.d[95 * w + 95] > 0.85);
     }
 }

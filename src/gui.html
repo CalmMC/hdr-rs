@@ -61,6 +61,8 @@ dialog article{width:min(720px,95vw)}
 </section>
 
 <section id="p-settings" hidden>
+<article><strong>Profile (starting look, under your adjustments)</strong><div id="styles"></div>
+<small class="muted">You can change it per photo later, and make your own, in step 5.</small></article>
 <article>
 <label>Lamps and light fittings
 <select id="lamps"><option value="clean">Recover detail, neutral colour (recommended)</option><option value="original">Recover detail, keep their warm colour</option><option value="off">Leave as merged</option></select></label>
@@ -149,6 +151,8 @@ async function load_home() {
     line(s.segmenter, "Room model installed (objects, walls, windows).", "Room model not installed: object masks and clean-ups are off. See MODELS.md."),
     line(s.tracer, "Outline model installed.", "Outline model not installed: tracing new objects is off. See MODELS.md."));
   if (!look.length) { look = home.look; draw_look(); }
+  const was = document.querySelector("input[name=style]:checked")?.value || "";
+  el("styles").replaceChildren(...["", ...home.styles].map(s => make("label", {}, make("input", { type: "radio", name: "style", value: s, checked: s === was }), " " + (s || "None"))));
 }
 function list_sets(sets) {
   el("recent").replaceChildren(...(sets.length ? sets.map(s => make("article", {},
@@ -261,7 +265,7 @@ el("start").onclick = tried(async () => {
   if (!brackets.some(b => b.on)) throw new Error("Tick at least one set.");
   const s = await api("start", {
     skip: brackets.filter(b => !b.on && b.frames > 1).map(b => b.name).join(),
-    lamps: el("lamps").value, psd: +el("psd").checked, fresh: +el("fresh").checked, jobs: el("jobs").value,
+    style: document.querySelector("input[name=style]:checked")?.value || "", lamps: el("lamps").value, psd: +el("psd").checked, fresh: +el("fresh").checked, jobs: el("jobs").value,
     look: JSON.stringify(Object.fromEntries(look.map(f => [f.key, +el("look_" + f.key).value]))),
   });
   apply(s);
