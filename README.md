@@ -66,6 +66,12 @@ If you try one, please open an issue saying what you used and what happened, or 
 - Photos: exposure brackets as Sony ARW or JPEG. A new bracket starts when an exposure value repeats or the aperture
   or focal length changes.
 
+## Download
+
+No building needed: get the zip from the [latest release](https://github.com/CalmMC/hdr-rs/releases/latest), unzip it,
+run `get-models.cmd` once, then `hdr-rs.exe`. Windows may warn that the program is from an unknown publisher, because it
+is not signed. To build it yourself instead, see Install.
+
 ## Install
 
 Download or clone this folder, then double-click `setup.cmd`. It offers to install Rust and the C++ Build Tools if
