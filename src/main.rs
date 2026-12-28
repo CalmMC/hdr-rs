@@ -307,9 +307,7 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
     let mut brackets = Vec::new();
     for g in io::brackets(&o.input)? {
         let name = io::bracket_name(&g);
-        if g.len() < 2 {
-            println!("skipped, single exposure: {name}");
-        } else if o.only.is_empty() && skip.lines().any(|line| line.trim() == name) {
+        if o.only.is_empty() && skip.lines().any(|line| line.trim() == name) {
             println!("skipped, listed in skip.txt: {name}");
         } else if o.only.is_empty() || o.only.contains(&name) {
             brackets.push((name, g));
@@ -321,7 +319,7 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
         }
     }
     if brackets.is_empty() {
-        bail!("no exposure brackets to process in {}", o.input.display());
+        bail!("no photos to process in {}", o.input.display());
     }
     let pixels = brackets.iter().map(|b| b.1[0].pixels).max().unwrap_or_default();
     let jobs = if o.jobs > 0 { o.jobs } else { auto_jobs(pixels) };

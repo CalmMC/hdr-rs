@@ -226,7 +226,7 @@ const scan = tried(async () => {
   say("Reading the photos...");
   const found = await api("scan", { path: input, output });
   await use(input, output);
-  brackets = found.map((b, i) => ({ ...b, i, on: b.frames > 1 && !b.skipped }));
+  brackets = found.map((b, i) => ({ ...b, i, on: !b.skipped }));
   if (!brackets.length) throw new Error("No ARW or JPEG photos in that folder.");
   say("");
   draw_brackets();
@@ -236,18 +236,18 @@ el("scan").onclick = scan;
 function draw_brackets() {
   el("brackets").replaceChildren(...brackets.map(b => {
     const single = b.frames < 2;
-    const box = make("input", { type: "checkbox", checked: b.on, disabled: single });
+    const box = make("input", { type: "checkbox", checked: b.on });
     const fig = make("figure", { className: b.on ? "" : "off" },
       make("img", { src: "/api/thumb?i=" + b.i + "&t=" + Date.now(), alt: "", onclick: () => box.click() }),
       make("figcaption", {}, make("label", {}, box, " " + b.name),
-        make("div", { className: single ? "warn" : "muted", textContent: single ? "single shot, not a bracket" : b.frames + " exposures, " + Math.min(...b.ev).toFixed(1) + " to " + Math.max(...b.ev).toFixed(1) + " EV" })));
+        make("div", { className: single ? "warn" : "muted", textContent: single ? "single photo" : b.frames + " exposures, " + Math.min(...b.ev).toFixed(1) + " to " + Math.max(...b.ev).toFixed(1) + " EV" })));
     box.onchange = () => { b.on = box.checked; fig.className = b.on ? "" : "off"; counted(); };
     return fig;
   }));
   counted();
 }
 function counted() { el("counted").textContent = brackets.filter(b => b.on).length + " of " + brackets.length + " sets will be processed. Check that each one is a single view."; }
-el("all").onclick = () => { brackets.forEach(b => b.on = b.frames > 1); draw_brackets(); };
+el("all").onclick = () => { brackets.forEach(b => b.on = true); draw_brackets(); };
 el("none").onclick = () => { brackets.forEach(b => b.on = false); draw_brackets(); };
 el("tosettings").onclick = () => go("settings");
 
@@ -264,7 +264,7 @@ el("lookreset").onclick = draw_look;
 el("start").onclick = tried(async () => {
   if (!brackets.some(b => b.on)) throw new Error("Tick at least one set.");
   const s = await api("start", {
-    skip: brackets.filter(b => !b.on && b.frames > 1).map(b => b.name).join(),
+    skip: brackets.filter(b => !b.on).map(b => b.name).join(),
     style: document.querySelector("input[name=style]:checked")?.value || "", lamps: el("lamps").value, psd: +el("psd").checked, fresh: +el("fresh").checked, jobs: el("jobs").value,
     look: JSON.stringify(Object.fromEntries(look.map(f => [f.key, +el("look_" + f.key).value]))),
   });

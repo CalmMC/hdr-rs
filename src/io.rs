@@ -19,6 +19,8 @@ pub struct Shot {
     /// how long the shutter was open, in seconds
     open: f64,
     lens_key: (String, String),
+    /// no camera data at all (a picture that was sent or re-saved): a photo of its own, never part of a bracket
+    bare: bool,
 }
 
 impl Shot {
@@ -30,9 +32,11 @@ impl Shot {
     pub fn read(path: &Path) -> Result<Shot> {
         use exif::{In, Tag, Value};
         let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
-        let data = exif::Reader::new()
-            .read_from_container(&mut std::io::BufReader::new(file))
-            .with_context(|| format!("EXIF of {}", path.display()))?;
+        let data = match exif::Reader::new().read_from_container(&mut std::io::BufReader::new(file)) {
+            Ok(data) => data,
+            Err(_) if matches!(extension(path).as_str(), "jpg" | "jpeg") => return Shot::without_exif(path),
+            Err(e) => return Err(e).with_context(|| format!("EXIF of {}", path.display())),
+        };
         let field = |t: Tag| data.get_field(t, In::PRIMARY);
         let number = |t: Tag| {
             field(t).and_then(|f| match &f.value {
@@ -61,12 +65,30 @@ impl Shot {
                 _ => 0.0,
             }),
             lens_key: (text(Tag::FNumber), text(Tag::FocalLength)),
+            bare: false,
+        })
+    }
+
+    /// Upright, unexposed-compensated, and seen through a phone's usual wide lens (26 mm on a full frame), which the
+    /// straightening needs. No focal length is reported, so no lens profile is applied to it.
+    fn without_exif(path: &Path) -> Result<Shot> {
+        let (w, h) = image::image_dimensions(path).with_context(|| format!("read {}", path.display()))?;
+        Ok(Shot {
+            path: path.to_path_buf(),
+            ev: 0.0,
+            focal35: 26.0,
+            orientation: 1,
+            pixels: w as u64 * h as u64,
+            taken: String::new(),
+            open: 0.0,
+            lens_key: Default::default(),
+            bare: true,
         })
     }
 
     #[cfg(test)]
     pub fn synthetic(path: PathBuf, ev: f32) -> Shot {
-        Shot { path, ev, focal35: 16.0, orientation: 1, pixels: 2_160_000, taken: String::new(), open: 0.0, lens_key: Default::default() }
+        Shot { path, ev, focal35: 16.0, orientation: 1, pixels: 2_160_000, taken: String::new(), open: 0.0, lens_key: Default::default(), bare: false }
     }
 
     pub fn is_jpeg(&self) -> bool {
@@ -107,27 +129,31 @@ pub fn brackets(folder: &Path) -> Result<Vec<Vec<Shot>>> {
             shots.push(Shot::read(&path)?);
         }
     }
+    Ok(group(shots))
+}
+
+fn group(mut shots: Vec<Shot>) -> Vec<Vec<Shot>> {
     shots.sort_by_cached_key(|s| (s.taken.clone(), natural(&s.path)));
     let mut groups: Vec<Vec<Shot>> = Vec::new();
     for s in shots {
         match groups.last_mut() {
-            Some(g) if !g.iter().any(|x| x.ev == s.ev) && g[0].lens_key == s.lens_key && !pause(g.last().expect("group"), &s) => g.push(s),
+            Some(g) if !s.bare && !g[0].bare && !g.iter().any(|x| x.ev == s.ev) && g[0].lens_key == s.lens_key && !pause(g.last().expect("group"), &s) => g.push(s),
             _ => groups.push(vec![s]),
         }
     }
     // a frame left on its own among real brackets (the rest of its set was deleted) is not a view of anything
     if groups.iter().any(|g| g.len() > 1) {
         groups.retain(|g| {
-            if g.len() == 1 {
+            if g.len() == 1 && !g[0].bare {
                 println!("left out {}: a single frame that belongs to no bracket", g[0].path.display());
             }
-            g.len() > 1
+            g.len() > 1 || g[0].bare
         });
     }
     for g in &mut groups {
         g.sort_by(|a, b| a.ev.total_cmp(&b.ev));
     }
-    Ok(groups)
+    groups
 }
 
 /// The seconds of the day a `YYYY:MM:DD HH:MM:SS` time says.
@@ -291,9 +317,22 @@ mod grouping {
 
     #[test]
     fn a_long_pause_ends_a_bracket_but_long_shutters_do_not() {
-        let shot = |taken: &str, open: f64| Shot { path: "a.arw".into(), ev: 0.0, focal35: 16.0, orientation: 1, pixels: 1, taken: taken.into(), open, lens_key: Default::default() };
+        let shot = |taken: &str, open: f64| Shot { path: "a.arw".into(), ev: 0.0, focal35: 16.0, orientation: 1, pixels: 1, taken: taken.into(), open, lens_key: Default::default(), bare: false };
         assert!(pause(&shot("2026:01:01 13:22:05", 0.025), &shot("2026:01:01 13:24:20", 30.0)));
         assert!(!pause(&shot("2026:01:01 13:24:45", 0.125), &shot("2026:01:01 13:25:15", 30.0)));
         assert!(!pause(&shot("", 0.1), &shot("", 0.1)));
+    }
+
+    #[test]
+    fn single_photos_are_kept_and_pictures_without_camera_data_never_join_a_bracket() {
+        let shot = |name: &str, ev: f32, bare: bool| Shot { bare, ..Shot::synthetic(name.into(), ev) };
+        let sizes = |shots| group(shots).iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(sizes(vec![shot("1.jpg", 0.0, false)]), [1]);
+        assert_eq!(sizes(vec![shot("1.jpg", 0.0, false), shot("2.jpg", 0.0, false)]), [1, 1]);
+        // among real brackets a lone camera frame is a leftover, a picture without camera data is not
+        let mixed = vec![shot("1.arw", -2.0, false), shot("2.arw", 0.0, false), shot("3.arw", 0.0, false), shot("sent.jpg", 0.0, true)];
+        let mut got = sizes(mixed);
+        got.sort();
+        assert_eq!(got, [1, 2]);
     }
 }

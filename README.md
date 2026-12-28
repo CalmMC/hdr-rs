@@ -69,6 +69,9 @@ If yours does not, please fork the project and fix it there.
 - About 1.3 GB of downloads for the models, and several GB for the build tools if you do not have them.
 - Photos: exposure brackets as Sony ARW or JPEG. A new bracket starts when an exposure value repeats or the aperture
   or focal length changes.
+- Single photos work too (phone pictures, for example): a folder of single pictures is processed one by one. A JPEG
+  with no EXIF data is accepted. There is less to recover than from brackets, above all in bright windows. HEIC is not
+  read: convert it to JPEG first. This is in the source; the 0.1.0 download does not have it.
 
 ## Download
 
@@ -149,7 +152,7 @@ This is a working tool, not a finished product.
 ## If you want to take it further
 
 Fork it and make it yours; the MIT licence allows that. Some things it lacks: other cameras and lenses (RAW formats,
-lens profiles), AMD and Intel graphics, macOS and Linux, faster object finding, single-photo editing, and fixes for the
+lens profiles), AMD and Intel graphics, macOS and Linux, faster object finding, and fixes for the
 faults in your own rooms. Issues and pull requests here are not likely to be answered.
 
 ## Tests
