@@ -4,6 +4,10 @@ Turns bracketed interior photos into finished real-estate pictures, automaticall
 exposures, keeps the view through the windows, straightens the lens and the verticals, cleans colour casts, and then
 lets you adjust the whole photo or single objects. Nothing is uploaded anywhere.
 
+> **This project is not maintained.** I cannot develop it any further, I do not plan to enhance it or work on issues,
+> and I do not have the knowledge or the resources to do so. It is shared as it is. Please fork it if you want to fix or
+> improve something.
+
 ## Why I made it
 
 Not thrilled about it, but sometimes a client lowballs you and there's no other offer on the table.
@@ -54,7 +58,7 @@ hdr-rs was made and tried on one setup only:
 | System | Windows 11 |
 
 **We have no other cameras, lenses, graphics cards or processors to test on.** Another setup may work, or may not.
-If you try one, please open an issue saying what you used and what happened, or fork the project and fix it.
+If yours does not, please fork the project and fix it there.
 
 ## What you need
 
@@ -142,10 +146,11 @@ This is a working tool, not a finished product.
 - Finding objects takes several seconds a photo, more without a capable graphics card.
 - The room model was trained on pictures offered for non-commercial research only (see [MODELS.md](MODELS.md)).
 
-## Where to help
+## If you want to take it further
 
-Other cameras and lenses (RAW formats, lens profiles), AMD and Intel graphics, macOS and Linux, faster object
-finding, ready-made downloads, and faults in your own rooms. Fork it, change it, send it back.
+Fork it and make it yours; the MIT licence allows that. Some things it lacks: other cameras and lenses (RAW formats,
+lens profiles), AMD and Intel graphics, macOS and Linux, faster object finding, single-photo editing, and fixes for the
+faults in your own rooms. Issues and pull requests here are not likely to be answered.
 
 ## Tests
 
