@@ -30,6 +30,16 @@ What it can do:
 If your client wants same-day turnaround and doesn't care much about HDR quality or how you balance inside and outside
 exposures, this might be useful to you.
 
+## New in 0.2.0
+
+- **Window view from the darkest exposure.** Each exposure of a bracket is a layer of its own, with its own sliders and
+  opacity, laid into the windows. A plain window pull is one click (`as shot`).
+- **Less halo** on dark curtains beside bright windows. Faint streaks can remain.
+- **Patch smoothing** on stained walls and ceilings, and sofa repair.
+- **Single photos** (phone pictures, JPEGs without EXIF) are processed too.
+- **Optional, experimental: redraw balcony furniture** with a local image model that you download yourself (see
+  [MODELS.md](MODELS.md)). The model invents what it draws, so check it against the real thing before you publish.
+
 ## Sample photos
 
 The sample photos show it still misses a bunch of things, but you can have an AI remask and reapply adjustments, or do it
@@ -71,7 +81,7 @@ If yours does not, please fork the project and fix it there.
   or focal length changes.
 - Single photos work too (phone pictures, for example): a folder of single pictures is processed one by one. A JPEG
   with no EXIF data is accepted. There is less to recover than from brackets, above all in bright windows. HEIC is not
-  read: convert it to JPEG first. This is in the source; the 0.1.0 download does not have it.
+  read: convert it to JPEG first.
 
 ## Download
 

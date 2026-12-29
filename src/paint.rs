@@ -3,7 +3,8 @@
 //! fine grain inside it, stays. Everything is worked out on a small copy, so the preview and the full size agree.
 
 use crate::color::{lab_to_rgb, rgb_to_lab};
-use crate::img::{resize_linear, Plane, Rgb};
+use crate::img::{dilate, erode, gauss, resize_area, resize_linear, Elem, Plane, Rgb};
+use rayon::prelude::*;
 
 const WORK: usize = 540;
 /// How far below the light of the lit wall (in L) something is no longer paint, however deep the shade.
@@ -401,6 +402,14 @@ pub struct Coat {
     pub light: f32,
 }
 
+impl Coat {
+    /// From what the sliders hold: `hue` a share of the circle, `richness` 0 to 1.
+    pub fn of(amount: f32, hue: f32, richness: f32, light: f32) -> Coat {
+        let (s, k) = (hue * std::f32::consts::TAU).sin_cos();
+        Coat { amount, a: 80.0 * richness * k, b: 80.0 * richness * s, light }
+    }
+}
+
 /// The pixel under another paint. A photo of a wall is its paint times the light falling on it, so in linear light the
 /// old paint is divided out and the new one multiplied in: shade, lamp glow and grain stay as they were.
 fn coated(c: [f32; 3], wall: [f32; 3], coat: &Coat) -> [f32; 3] {
@@ -525,7 +534,7 @@ pub fn lay(picture: &mut Rgb, mask: &Plane, paint: f32, even: f32, coat: Option<
             let plain: Vec<f32> = (0..n)
                 .map(|i| (want(i, c) - l[i]).clamp(-25.0, 25.0))
                 .collect();
-            let near: Vec<f32> = weight.iter().zip(&plain).map(|(w, d)| if d.abs() < 18.0 { *w } else { 0.0 }).collect();
+            let near: Vec<f32> = weight.iter().zip(&plain).map(|(w, d)| w * ramp(d.abs(), 10.0, 22.0)).collect();
             blur(&plain, &near, width, height, (width / 40).max(1))
         });
         let wide = blur(&l, &weight, width, height, (width / 8).max(1));
@@ -584,6 +593,209 @@ pub fn lay(picture: &mut Rgb, mask: &Plane, paint: f32, even: f32, coat: Option<
         }
         for p in 0..3 {
             picture[p].d[i] = c[p] + share * (new[p] - c[p]);
+        }
+    }
+}
+
+fn ramp(v: f32, full: f32, none: f32) -> f32 {
+    ((none - v) / (none - full)).clamp(0.0, 1.0)
+}
+
+/// Patched and stained places on a painted surface made like the wall around them: touch-up paint, the grime round a
+/// switch or a door, a yellow mark. What differs from the wall's wide run of light and colour over a small reach is taken
+/// back to it; the grain is finer than that reach and stays, and the light's wide fall is coarser and stays too. What
+/// differs much (a switch, a frame, a picture) is not a patch and is neither changed nor counted.
+pub fn even_out(picture: &mut Rgb, mask: &Plane, amount: f32) {
+    let (full_w, full_h) = (picture[0].w, picture[0].h);
+    let width = 1400.min(full_w);
+    let height = (full_h * width / full_w).max(1);
+    let n = width * height;
+    let small: Rgb = std::array::from_fn(|c| resize_area(&picture[c], width, height));
+    let m: Vec<f32> = resize_area(mask, width, height).d.iter().map(|&v| ((v - 0.6) / 0.3).clamp(0.0, 1.0)).collect();
+    let lab: Vec<[f32; 3]> = (0..n).map(|i| rgb_to_lab(small[0].d[i], small[1].d[i], small[2].d[i])).collect();
+    let channel: [Vec<f32>; 3] = std::array::from_fn(|k| lab.iter().map(|v| v[k]).collect());
+    let (fine, wide) = ((width / 250).max(1), (width / 22).max(3));
+    let mut plain = m.clone();
+    let mut base = channel.clone();
+    for _ in 0..2 {
+        base = std::array::from_fn(|k| blur(&channel[k], &plain, width, height, wide));
+        let near: Vec<f32> = blur(&channel[0], &m, width, height, fine);
+        plain = (0..n).map(|i| m[i] * ramp((near[i] - base[0][i]).abs(), 7.0, 16.0) * ramp((lab[i][1] - base[1][i]).hypot(lab[i][2] - base[2][i]), 14.0, 30.0)).collect();
+    }
+    let weight: Vec<f32> = plain.iter().map(|&v| v + 1e-4).zip(&m).map(|(v, &m)| if m > 0.0 { v } else { 0.0 }).collect();
+    // where there is much detail there are things, not a patched wall
+    let close: Vec<f32> = blur(&channel[0], &m, width, height, 1);
+    let around: Vec<f32> = blur(&channel[0], &m, width, height, 5);
+    let detail = crate::img::box_mean(&Plane::from_vec(width, height, (0..n).map(|i| ((close[i] - around[i]).abs() > 3.0) as u8 as f32).collect()), (width / 60).max(2));
+    let calm = resize_linear(&detail.map(|d| ((0.10 - d) / 0.05).clamp(0.0, 1.0)), full_w, full_h);
+    let near: [Vec<f32>; 3] = std::array::from_fn(|k| blur(&channel[k], &weight, width, height, fine));
+    let enlarge = |v: &[f32]| resize_linear(&Plane::from_vec(width, height, v.to_vec()), full_w, full_h);
+    let off: [Plane; 3] = std::array::from_fn(|k| enlarge(&(0..n).map(|i| near[k][i] - base[k][i]).collect::<Vec<_>>()));
+    let near: [Plane; 3] = std::array::from_fn(|k| enlarge(&near[k]));
+    for i in 0..full_w * full_h {
+        if mask.d[i] <= 0.004 {
+            continue;
+        }
+        let c = [0, 1, 2].map(|p| picture[p].d[i]);
+        let [l, a, b] = rgb_to_lab(c[0], c[1], c[2]);
+        // a pixel far from what lies close by is an edge or a thing on the wall
+        let on = ramp((l - near[0].d[i]).abs(), 8.0, 20.0) * ramp((a - near[1].d[i]).hypot(b - near[2].d[i]), 14.0, 30.0);
+        let patch = ramp(off[0].d[i].abs(), 7.0, 12.0) * ramp(off[1].d[i].hypot(off[2].d[i]), 14.0, 28.0) * calm.d[i];
+        let t = amount.clamp(0.0, 1.0) * mask.d[i] * on * patch;
+        if t > 0.0 {
+            let new = lab_to_rgb((l - off[0].d[i]).clamp(0.0, 100.0), a - off[1].d[i], b - off[2].d[i]);
+            for p in 0..3 {
+                picture[p].d[i] = c[p] + t * (new[p] - c[p]);
+            }
+        }
+    }
+}
+
+/// The middle value of the square `r` round every pixel, to the nearest of 256 steps.
+fn median(p: &Plane, r: usize) -> Plane {
+    let (w, h) = (p.w, p.h);
+    let v: Vec<u8> = p.d.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0) as u8).collect();
+    let mut out = Plane::new(w, h, 0.0);
+    out.d.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let rows = y.saturating_sub(r)..(y + r + 1).min(h);
+        let mut counts = [0u32; 256];
+        let mut total = 0u32;
+        let column = |counts: &mut [u32; 256], x: usize, by: i32| {
+            for yy in rows.clone() {
+                let c = &mut counts[v[yy * w + x] as usize];
+                *c = c.wrapping_add_signed(by);
+            }
+        };
+        for x in 0..r.min(w) {
+            column(&mut counts, x, 1);
+            total += rows.len() as u32;
+        }
+        for (x, out) in row.iter_mut().enumerate() {
+            if x + r < w {
+                column(&mut counts, x + r, 1);
+                total += rows.len() as u32;
+            }
+            if x > r {
+                column(&mut counts, x - r - 1, -1);
+                total -= rows.len() as u32;
+            }
+            let mut seen = 0;
+            let middle = counts.iter().position(|&c| {
+                seen += c;
+                2 * seen >= total
+            });
+            *out = middle.unwrap_or(0) as f32 / 255.0;
+        }
+    });
+    out
+}
+
+/// Hair cracks, specks and scuffs on a wall: thin marks a little darker or lighter than the middle of what surrounds
+/// them. A cable, a switch or a frame differs by much more and is left.
+pub fn unmark(picture: &mut Rgb, mask: &Plane, amount: f32) {
+    let (w, h) = (picture[0].w, picture[0].h);
+    let k = w as f32 / 6000.0;
+    let r = ((14.0 * k).round() as usize).max(2);
+    // not near the outline, where the wall's own edges are thin marks too
+    let inside = erode(&mask.map(|v| (v > 0.9) as u8 as f32), &Elem::rect(2 * r + 3, 2 * r + 3));
+    let middle: Rgb = std::array::from_fn(|c| median(&picture[c], r));
+    let off = Plane::from_vec(w, h, (0..w * h).map(|i| (0..3).map(|c| picture[c].d[i] - middle[c].d[i]).sum::<f32>() / 3.0 * 255.0).collect());
+    let mark = Plane::from_vec(w, h, off.d.iter().zip(&inside.d).map(|(&d, &m)| m * ((d.abs() - 2.5) / 2.0).clamp(0.0, 1.0) * ((30.0 - d.abs()) / 8.0).clamp(0.0, 1.0)).collect());
+    let busy = crate::img::box_mean(&Plane::from_vec(w, h, off.d.iter().map(|d| (d.abs() > 3.0) as u8 as f32).collect()), ((90.0 * k) as usize).max(4));
+    let mark = dilate(&mark, &Elem::rect(3, 3)).zip(&busy, |m, b| m * ((0.07 - b) / 0.03).clamp(0.0, 1.0));
+    for c in 0..3 {
+        for i in 0..w * h {
+            let t = amount.clamp(0.0, 1.0) * mark.d[i] * inside.d[i];
+            if t > 0.0 {
+                picture[c].d[i] += t * (middle[c].d[i] - picture[c].d[i]);
+            }
+        }
+    }
+}
+
+/// Worn upholstery made whole. Where the cover has flaked, small pale scraps with sharp edges show on it: they are filled
+/// from the leather round them. The black specks left between are then taken up to the middle value of their
+/// surroundings. Folds, seams and the broad shine on the cushions are far wider than either, and stay.
+pub fn renew(picture: &mut Rgb, mask: &Plane, amount: f32) {
+    let (full_w, full_h) = (picture[0].w, picture[0].h);
+    // only the part of the photo the sofa is in is worked on
+    let (mut x0, mut y0, mut x1, mut y1) = (full_w, full_h, 0, 0);
+    for (i, _) in mask.d.iter().enumerate().filter(|p| *p.1 > 0.5) {
+        let (x, y) = (i % full_w, i / full_w);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+    }
+    if x1 <= x0 {
+        return;
+    }
+    let k = full_w as f32 / 6000.0;
+    let size = |px: f32| ((px * k).round() as usize).max(1);
+    let margin = size(60.0);
+    (x0, y0, x1, y1) = (x0.saturating_sub(margin), y0.saturating_sub(margin), (x1 + margin).min(full_w), (y1 + margin).min(full_h));
+    let (w, h) = (x1 - x0, y1 - y0);
+    let cut = |p: &Plane| Plane::from_fn(w, h, |x, y| p.d[(y0 + y) * full_w + x0 + x]);
+    let original: Rgb = std::array::from_fn(|c| cut(&picture[c]));
+    let sofa: Vec<bool> = cut(mask).d.iter().map(|&v| v > 0.5).collect();
+    let mean = |p: &Rgb| Plane::from_vec(w, h, (0..w * h).map(|i| (p[0].d[i] + p[1].d[i] + p[2].d[i]) / 3.0).collect());
+    let light = mean(&original);
+    let grain: Vec<f32> = (0..w * h).map(|i| ((i as u32).wrapping_mul(2654435761) >> 16) as f32 / 65535.0 - 0.5).collect();
+    let square = |px: f32| Elem::rect(size(px) | 1, size(px) | 1);
+
+    // the pale flakes: brighter than anything that size allows, with a sharp edge close by
+    let opened = dilate(&erode(&light, &square(41.0)), &square(41.0));
+    let smooth = gauss(&light, 1.2 * k);
+    let sharp = Plane::from_fn(w, h, |x, y| {
+        let at = |x: usize, y: usize| smooth.d[y * w + x];
+        let dx = (at((x + 1).min(w - 1), y) - at(x.saturating_sub(1), y)) / 2.0;
+        let dy = (at(x, (y + 1).min(h - 1)) - at(x, y.saturating_sub(1))) / 2.0;
+        dx.hypot(dy)
+    });
+    let sharp = dilate(&sharp, &square(5.0));
+    let seed = Plane::from_vec(w, h, (0..w * h).map(|i| (sofa[i] && light.d[i] - opened.d[i] > 13.0 / 255.0 && sharp.d[i] > 13.0 / 255.0) as u8 as f32).collect());
+    let spot = dilate(&erode(&dilate(&seed, &square(5.0)), &square(5.0)), &square(5.0));
+    let near = dilate(&spot, &square(7.0));
+    let mut good: Vec<f32> = (0..w * h).map(|i| (sofa[i] && near.d[i] < 0.5) as u8 as f32).collect();
+    let mut todo: Vec<bool> = (0..w * h).map(|i| sofa[i] && spot.d[i] > 0.5).collect();
+    let mut cover = original.clone();
+    for reach in [6.0, 14.0, 30.0, 70.0, 170.0] {
+        let r = size(reach);
+        let blurred: [Vec<f32>; 3] = std::array::from_fn(|c| blur(&original[c].d, &good, w, h, r));
+        let around = crate::img::box_mean(&Plane::from_vec(w, h, good.clone()), r);
+        for i in 0..w * h {
+            if !todo[i] || (around.d[i] <= 0.15 && reach < 100.0) {
+                continue;
+            }
+            for c in 0..3 {
+                cover[c].d[i] = blurred[c][i];
+            }
+            todo[i] = false;
+        }
+    }
+    let soft = gauss(&spot, 1.0 * k);
+    let mut filled = original.clone();
+    for i in 0..w * h {
+        let t = soft.d[i] * sofa[i] as u8 as f32;
+        for c in 0..3 {
+            let new = original[c].d[i].min((cover[c].d[i] + grain[i] * 12.0 / 255.0).max(0.0));
+            filled[c].d[i] = original[c].d[i] + t * (new - original[c].d[i]);
+        }
+    }
+
+    // the black specks between them
+    let r = size(9.0);
+    let middle: Rgb = std::array::from_fn(|c| median(&filled[c], r));
+    let (filled_light, middle_light) = (mean(&filled), mean(&middle));
+    let speck = Plane::from_vec(w, h, (0..w * h).map(|i| (sofa[i] && middle_light.d[i] - filled_light.d[i] > 14.0 / 255.0) as u8 as f32).collect());
+    let speck = gauss(&dilate(&speck, &square(3.0)), 0.8 * k);
+    good.clear();
+    let amount = amount.clamp(0.0, 1.0);
+    for y in 0..h {
+        for x in 0..w {
+            let (i, at) = (y * w + x, (y0 + y) * full_w + x0 + x);
+            for c in 0..3 {
+                let up = filled[c].d[i].max(middle[c].d[i] + grain[i] * 12.0 / 255.0);
+                let new = filled[c].d[i] + speck.d[i] * sofa[i] as u8 as f32 * (up - filled[c].d[i]);
+                picture[c].d[at] = original[c].d[i] + amount * (new - original[c].d[i]);
+            }
         }
     }
 }

@@ -12,7 +12,7 @@ pub const NAMES: [&str; 7] = ["room_light", "room_warmth", "window_light", "wind
 
 /// One number per name in `NAMES`, each from -1 to 1.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub struct Values(pub [f32; 7]);
+pub struct Values(pub [f32; NAMES.len()]);
 
 impl Values {
     pub fn untouched(&self) -> bool {
@@ -68,6 +68,14 @@ impl Default for Develop {
 }
 
 pub const LOOK_NAMES: [&str; 9] = ["style", "before_cleanups", "temperature", "tint", "whites", "blacks", "amount", "filter", "filter_amount"];
+
+/// The sliders of `Look` the page shows as sliders of their own, beside those of `DEVELOP`.
+pub const LOOK_SLIDERS: [&str; 4] = ["temperature", "tint", "whites", "blacks"];
+
+/// Every setting's name, for the page: it keeps no lists of its own.
+pub fn names_for_page() -> String {
+    serde_json::json!({ "whole": NAMES, "look": LOOK_SLIDERS, "develop": DEVELOP[..], "own": OBJECT_NAMES[..], "room": ROOM_NAMES }).to_string()
+}
 
 impl Look {
     pub fn untouched(&self) -> bool {
@@ -191,25 +199,60 @@ const BANDS: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 315.0];
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Room {
     /// `ROOM_NAMES`, each 0 to 1
-    pub values: [f32; 12],
+    pub values: [f32; ROOM_NAMES.len()],
 }
 
 pub const LEFT_OUT: &str = "leave out ";
 
 /// The kinds of found things that are never part of a wall or ceiling.
-const THINGS: [&str; 25] = [
+const THINGS: [&str; 28] = [
     "screen", "television", "clock", "picture", "painting", "mirror", "signboard", "cupboard", "furniture", "sofa", "bed", "pillow", "towel", "curtain",
-    "appliance", "lamp", "door", "chair", "stool", "flower", "pot", "bottle", "vase", "box", "counter",
+    "appliance", "lamp", "door", "chair", "stool", "flower", "pot", "bottle", "vase", "box", "counter", "stone", "sink", "floor",
 ];
 
 /// `walls` and `ceilings` say which of the two take part. `bedding` (0 to 1) gives bedsheets and pillows the colour of
 /// `bed_hue`, `bed_richness` and `bed_light`. A `paint_light` of 0 keeps each wall's own lightness.
-pub const ROOM_NAMES: [&str; 12] = ["walls", "ceilings", "paint", "recolour", "hue", "richness", "paint_light", "shadow_fill", "bedding", "bed_hue", "bed_richness", "bed_light"];
+pub const ROOM_NAMES: [&str; 14] = ["walls", "ceilings", "paint", "recolour", "hue", "richness", "paint_light", "shadow_fill", "bedding", "bed_hue", "bed_richness", "bed_light", "smooth", "renew"];
+
+/// Takes out of a wall's outline the small, flat pieces low in the picture that are not joined to the rest.
+fn drop_strips(surface: Plane) -> Plane {
+    let (labels, stats) = crate::img::components(&surface);
+    let (w, h) = (surface.w, surface.h);
+    let mut extent = vec![(w, 0, h, 0, 0usize); stats.len()];
+    for (i, &l) in labels.iter().enumerate().filter(|p| *p.1 > 0) {
+        let (e, x, y) = (&mut extent[l as usize], i % w, i / w);
+        *e = (e.0.min(x), e.1.max(x), e.2.min(y), e.3.max(y), e.4 + 1);
+    }
+    let strip: Vec<bool> = extent.iter().map(|e| e.4 > 0 && e.4 * 100 < w * h && e.1 - e.0 > 2 * (e.3 - e.2) && (e.2 + e.3) * 10 > 13 * h).collect();
+    if !strip.contains(&true) {
+        return surface;
+    }
+    // with its soft outskirts
+    let gone = Plane::from_vec(w, h, labels.iter().map(|&l| (l > 0 && strip[l as usize]) as u8 as f32).collect());
+    let gone = crate::img::box_mean(&gone, (w / 200).max(1));
+    surface.zip(&gone, |s, g| s * (1.0 - (g * 6.0).min(1.0)))
+}
+
+/// Takes out of a surface what is much darker than it: an open door or a cabinet the outline ran over.
+fn without_dark(picture: &Rgb, mask: &mut Plane) {
+    let light = |i: usize| crate::color::rgb_to_lab(picture[0].d[i], picture[1].d[i], picture[2].d[i])[0];
+    let mut seen: Vec<f32> = (0..mask.d.len()).step_by(97).filter(|&i| mask.d[i] > 0.9).map(light).collect();
+    if seen.len() < 20 {
+        return;
+    }
+    seen.sort_by(f32::total_cmp);
+    let usual = seen[seen.len() * 3 / 4];
+    let (w, h) = (mask.w, mask.h);
+    let lit = Plane::from_fn(w, h, |x, y| if mask.d[y * w + x] > 0.0 { ((light(y * w + x) - usual * 0.58) / (usual * 0.12)).clamp(0.0, 1.0) } else { 1.0 });
+    // thin dark lines (cracks, joints) stay: only what is dark over some width is taken out
+    let lit = crate::img::box_mean(&lit, (w / 300).max(1)).map(|v| ((v - 0.35) / 0.4).clamp(0.0, 1.0));
+    *mask = mask.zip(&lit, |m, l| m * l);
+}
 
 impl Room {
     pub fn untouched(&self) -> bool {
-        let [walls, ceilings, paint, _, _, _, _, fill, bedding, ..] = self.values;
-        ((walls == 0.0 && ceilings == 0.0) || (paint == 0.0 && fill == 0.0)) && bedding == 0.0
+        let [walls, ceilings, paint, _, _, _, _, fill, bedding, .., smooth, renew] = self.values;
+        ((walls == 0.0 && ceilings == 0.0) || (paint == 0.0 && fill == 0.0 && smooth == 0.0)) && bedding == 0.0 && renew == 0.0
     }
 
     /// The bedsheets and pillows as one, without what lies on them.
@@ -292,6 +335,7 @@ impl Room {
                 Some(t) if (t.w, t.h) == (surface.w, surface.h) => surface.zip(t, |s, t| s * (1.0 - t)),
                 _ => surface,
             })
+            .map(drop_strips)
             .collect()
     }
 
@@ -300,24 +344,38 @@ impl Room {
             return;
         }
         let (w, h) = (picture[0].w, picture[0].h);
-        let [walls, ceilings, paint, recolour, hue, richness, light, fill, bedding, bed_hue, bed_richness, bed_light] = self.values;
+        let [walls, ceilings, paint, recolour, hue, richness, light, fill, bedding, bed_hue, bed_richness, bed_light, smooth, renew] = self.values;
         if bedding > 0.0
             && let Some(cloth) = Room::bedding(masks)
         {
             let cloth = if (cloth.w, cloth.h) == (w, h) { cloth } else { crate::img::resize_linear(&cloth, w, h) };
-            let (s, k) = (bed_hue * std::f32::consts::TAU).sin_cos();
-            crate::paint::dye(picture, &cloth, &crate::paint::Coat { amount: bedding, a: 80.0 * bed_richness * k, b: 80.0 * bed_richness * s, light: bed_light });
+            crate::paint::dye(picture, &cloth, &crate::paint::Coat::of(bedding, bed_hue, bed_richness, bed_light));
         }
-        if (walls == 0.0 && ceilings == 0.0) || (paint == 0.0 && fill == 0.0) {
+        if renew > 0.0 {
+            for (_, sofa) in masks.iter().filter(|m| m.0.starts_with("sofa ")) {
+                let sofa = if (sofa.w, sofa.h) == (w, h) { sofa.clone() } else { crate::img::resize_linear(sofa, w, h) };
+                // a second pass takes what the first one bared
+                crate::paint::renew(picture, &sofa, renew);
+                crate::paint::renew(picture, &sofa, renew);
+            }
+        }
+        if (walls == 0.0 && ceilings == 0.0) || (paint == 0.0 && fill == 0.0 && smooth == 0.0) {
             return;
         }
-        let coat = (paint > 0.0 && recolour > 0.0).then(|| {
-            let (s, k) = (hue * std::f32::consts::TAU).sin_cos();
-            crate::paint::Coat { amount: recolour, a: 80.0 * richness * k, b: 80.0 * richness * s, light }
-        });
-        for mask in self.surfaces(picture, masks) {
-            let mask = if (mask.w, mask.h) == (w, h) { mask } else { crate::img::resize_linear(&mask, w, h) };
-            crate::paint::lay(picture, &mask, paint, 0.0, coat.as_ref(), fill);
+        let coat = (paint > 0.0 && recolour > 0.0).then(|| crate::paint::Coat::of(recolour, hue, richness, light));
+        // walls and ceilings take the same paint, so they are painted as one: apart, they overlap where they meet and
+        // the strip there took the paint twice
+        let all = self.surfaces(picture, masks).into_iter().reduce(|a, b| a.zip(&b, f32::max));
+        for mask in all {
+            let mut mask = if (mask.w, mask.h) == (w, h) { mask } else { crate::img::resize_linear(&mask, w, h) };
+            without_dark(picture, &mut mask);
+            if smooth > 0.0 {
+                crate::paint::unmark(picture, &mask, smooth);
+                crate::paint::even_out(picture, &mask, smooth);
+            }
+            if paint > 0.0 || fill > 0.0 {
+                crate::paint::lay(picture, &mask, paint, 0.0, coat.as_ref(), fill);
+            }
         }
     }
 
@@ -345,11 +403,29 @@ pub struct Settings {
     pub spots: Vec<crate::heal::Spot>,
     /// applied when the photo is written
     pub crop: Option<[f32; 4]>,
+    /// the window view built from the exposures, with each layer's controls by its number (1 is the darkest); None
+    /// leaves the windows as developed (`view.rs`)
+    pub view: Option<BTreeMap<String, ViewLayer>>,
+    /// what the balcony furniture seen through the glass is to look like (`furniture.rs`); None leaves it
+    pub furniture: Option<String>,
+}
+
+/// One exposure as a layer of the window view.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ViewLayer {
+    pub look: Look,
+    /// 0 to 1; unasked when None
+    pub opacity: Option<f32>,
 }
 
 impl Settings {
     pub fn untouched(&self) -> bool {
-        self.whole.untouched() && self.look.untouched() && self.look.under().is_empty() && self.room.untouched() && self.objects.values().flatten().all(|&v| v == 0.0) && self.spots.is_empty() && self.crop.is_none()
+        self.whole.untouched() && self.look.untouched() && self.look.under().is_empty() && self.room.untouched() && self.objects.values().flatten().all(|&v| v == 0.0) && self.spots.is_empty() && self.crop.is_none() && !self.windowed()
+    }
+
+    /// Whether the glass is filled from the exposures.
+    pub fn windowed(&self) -> bool {
+        self.view.is_some() || self.furniture.is_some()
     }
 
     /// Whether any object is brought back to how it was before the clean-ups.
@@ -367,7 +443,7 @@ impl Settings {
             let v: Vec<f32> = a.iter().filter_map(|v| v.as_f64().map(|v| (v as f32).clamp(0.0, 1.0))).collect();
             <[f32; 4]>::try_from(v).ok().filter(|c| c[2] - c[0] > 0.05 && c[3] - c[1] > 0.05 && (c[2] - c[0] < 0.999 || c[3] - c[1] < 0.999))
         });
-        Settings { whole: Values::from(|n| j[n].as_f64().map(|v| v as f32)), look, room: Room::from_json(&j["room"]), objects, spots, crop }
+        Settings { whole: Values::from(|n| j[n].as_f64().map(|v| v as f32)), look, room: Room::from_json(&j["room"]), objects, spots, crop, view: j["view"].as_object().map(|layers| layers.iter().filter(|l| l.0.parse::<u8>().is_ok()).map(|(n, v)| (n.clone(), ViewLayer { look: Settings::from_json(v).look, opacity: v["opacity"].as_f64().map(|o| (o as f32).clamp(0.0, 1.0)) })).collect()), furniture: j["furniture"].as_str().map(str::trim).filter(|f| !f.is_empty()).map(str::to_string) }
     }
 
     pub fn to_json(&self) -> serde_json::Value {
@@ -405,6 +481,21 @@ impl Settings {
         }
         if self.room != Room::default() {
             all.insert("room".into(), self.room.to_json());
+        }
+        if let Some(layers) = &self.view {
+            let side = |layer: &ViewLayer| -> serde_json::Value {
+                let look = &layer.look;
+                let mut s: serde_json::Map<String, serde_json::Value> = LOOK_SLIDERS.iter().zip([look.temperature, look.tint, look.whites, look.blacks]).filter(|p| p.1 != 0.0).map(|(&n, v)| (n.to_string(), serde_json::json!(v))).collect();
+                s.extend(DEVELOP.iter().zip(look.develop.0).filter(|p| p.1 != 0.0).map(|(&n, v)| (n.to_string(), serde_json::json!(v))));
+                if let Some(opacity) = layer.opacity {
+                    s.insert("opacity".into(), serde_json::json!(opacity));
+                }
+                s.into()
+            };
+            all.insert("view".into(), layers.iter().map(|(n, l)| (n.clone(), side(l))).collect::<serde_json::Map<_, _>>().into());
+        }
+        if let Some(furniture) = &self.furniture {
+            all.insert("furniture".into(), serde_json::json!(furniture));
         }
         all.insert("objects".into(), objects.into());
         all.into()
@@ -511,10 +602,7 @@ pub fn lay_objects(picture: &mut Rgb, plain: Option<&Rgb>, masks: &[(String, Pla
             }
         }
         if values[10] > 0.0 || values[11] > 0.0 {
-            let coat = (values[10] > 0.0 && values[9] > 0.0).then(|| {
-                let (s, k) = (values[7] * std::f32::consts::TAU).sin_cos();
-                crate::paint::Coat { amount: values[9], a: 80.0 * values[8] * k, b: 80.0 * values[8] * s, light: values[28].max(0.0) }
-            });
+            let coat = (values[10] > 0.0 && values[9] > 0.0).then(|| crate::paint::Coat::of(values[9], values[7], values[8], values[28].max(0.0)));
             crate::paint::lay(picture, &mask, values[10], values[11], coat.as_ref(), 0.0);
         }
         // a wall that was given a new coat is not tinted a second time
@@ -548,6 +636,8 @@ pub struct Held {
     values: wgpu::Buffer,
     result: wgpu::Buffer,
     readback: wgpu::Buffer,
+    /// where the windows are
+    pub glass: Plane,
 }
 
 impl Held {
@@ -572,7 +662,7 @@ impl Held {
                 wgpu::BindGroupEntry { binding: 2, resource: values.as_entire_binding() },
             ],
         });
-        Held { w, h, pipeline, bind, values, result, readback }
+        Held { glass: glass.clone(), w, h, pipeline, bind, values, result, readback }
     }
 
     pub fn apply(&self, gpu: &Gpu, values: &Values) -> Result<Rgb> {

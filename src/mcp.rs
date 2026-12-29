@@ -23,8 +23,8 @@ fn tool(name: &str, about: &str, properties: Value, required: &[&str]) -> Value 
 fn tools() -> Value {
     let photo = json!({ "type": "string", "description": "photo name as list_photos gives it" });
     let settings = json!({ "type": "object", "description": format!(
-        "values from -1 to 1; whole photo: {}; single things: {{\"objects\": {{\"<name>\": {{{}}}}}}}; all walls and ceilings at once: {{\"room\": {{walls, ceilings, paint, recolour, hue, richness, paint_light, shadow_fill (0 to 1)}}; to leave a surface out, add_object it under a name starting 'leave out '}}",
-        format!("{}, temperature, tint (white balance), whites, blacks, style (the profile the photo starts from, one of: {}; empty for none)", adjust::NAMES.join(", "), crate::style::names().join(", ")), adjust::OBJECT_NAMES.join(", ")) });
+        "values from -1 to 1; whole photo: {}; single things: {{\"objects\": {{\"<name>\": {{{}}}}}}}; all walls and ceilings at once: {{\"room\": {{{}}}, each 0 to 1 (smooth hides patched and stained places, renew makes a worn sofa whole)}}; to leave a surface out, add_object it under a name starting 'leave out '}}",
+        format!("{}, temperature, tint (white balance), whites, blacks, style (the profile the photo starts from, one of: {}; empty for none)", adjust::NAMES.join(", "), crate::style::names().join(", ")), adjust::OBJECT_NAMES.join(", "), adjust::ROOM_NAMES.join(", ")) });
     json!([
         tool("list_photos", "Photos that have a preview, ready to adjust", json!({}), &[]),
         tool("list_objects", "The things found in a photo, largest first", json!({ "photo": photo }), &["photo"]),
@@ -55,6 +55,24 @@ fn merged(saved: &Settings, given: &Value) -> Settings {
             }
             continue;
         }
+        if key == "view" {
+            if !value.is_object() {
+                all.as_object_mut().map(|a| a.remove("view"));
+                continue;
+            }
+            if !all["view"].is_object() {
+                all["view"] = json!({});
+            }
+            for (side, values) in value.as_object().into_iter().flatten() {
+                if !all["view"][side].is_object() {
+                    all["view"][side] = json!({});
+                }
+                for (k, v) in values.as_object().into_iter().flatten() {
+                    all["view"][side][k] = v.clone();
+                }
+            }
+            continue;
+        }
         if key != "objects" {
             all[key] = value.clone();
             continue;
@@ -81,12 +99,19 @@ fn check(given: &Value, objects: &[String]) -> Result<()> {
                     anyhow::ensure!(adjust::OBJECT_NAMES.contains(&k.as_str()), "no object setting called {k}");
                 }
             }
+        } else if key == "view" {
+            for (side, values) in value.as_object().into_iter().flatten() {
+                anyhow::ensure!(side.parse::<u8>().is_ok(), "view layers are numbered, 1 the darkest");
+                for k in values.as_object().into_iter().flatten().map(|v| v.0) {
+                    anyhow::ensure!(adjust::LOOK_SLIDERS.contains(&k.as_str()) || adjust::DEVELOP.contains(&k.as_str()) || k == "opacity", "no view setting called {k}");
+                }
+            }
         } else if key == "room" {
             for k in value.as_object().into_iter().flatten().map(|v| v.0) {
                 anyhow::ensure!(adjust::ROOM_NAMES.contains(&k.as_str()), "no room setting called {k}");
             }
         } else {
-            anyhow::ensure!(adjust::NAMES.contains(&key.as_str()) || adjust::LOOK_NAMES.contains(&key.as_str()) || adjust::DEVELOP.contains(&key.as_str()) || ["spots", "crop"].contains(&key.as_str()), "no setting called {key}");
+            anyhow::ensure!(adjust::NAMES.contains(&key.as_str()) || adjust::LOOK_NAMES.contains(&key.as_str()) || adjust::DEVELOP.contains(&key.as_str()) || ["spots", "crop", "furniture"].contains(&key.as_str()), "no setting called {key}");
         }
     }
     Ok(())

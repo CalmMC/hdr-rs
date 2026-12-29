@@ -5,6 +5,7 @@ mod edits;
 mod eomt;
 mod enhance;
 mod fill;
+mod furniture;
 mod fringe;
 mod finish;
 mod geometry;
@@ -39,6 +40,7 @@ mod style;
 mod tone;
 mod trace;
 mod trace_gpu;
+mod view;
 mod watch;
 #[cfg(test)]
 mod tests;
@@ -674,7 +676,11 @@ fn run(o: &Options, config: &Path, cache_dir: &Path) -> Result<()> {
         let original = parts.as_ref().map_or(&plain_img, |p| &p.5);
         io::save_jpeg(&cache_dir.join(format!("{name}.plain.jpg")), original, 95)?;
         io::save_jpeg(&cache_dir.join(format!("{name}.plain.small.jpg")), &std::array::from_fn(|c| shrink(&original[c])), 95)?;
-        let out = adjust::lay(gpu, &out, Some(original), glass, &named, &own_values)?;
+        let mut out = adjust::lay(gpu, &out, Some(original), glass, &named, &own_values)?;
+        if own_values.windowed() {
+            view::ensure(&gpu, &o.input, &set, cache_dir, name, glass, &named, &own_values)?;
+            view::lay(&mut out, cache_dir, name, glass, &named, &own_values)?;
+        }
         let out = adjust::crop(&out, own_values.crop);
         probe::result(&out);
         let preview = save("final_toggled", &out)?;
@@ -810,7 +816,13 @@ fn full_size(args: Vec<String>) -> Result<()> {
         let gpu = gpu::init()?;
         let (picture, glass) = cache::read_picture(&cache.join(format!("{name}.ready{tag}.bin")))?;
         let original = settings.restores().then(|| adjust::original(&cache, name, false)).transpose()?;
-        let out = adjust::lay(gpu, &picture, original.as_ref(), &glass, &live::masks(&cache, &o.output, name)?, &settings)?;
+        let masks = live::masks(&cache, &o.output, name)?;
+        let mut out = adjust::lay(gpu, &picture, original.as_ref(), &glass, &masks, &settings)?;
+        if settings.windowed() {
+            let config = match &o.config { Some(c) => c.clone(), None => find_config()? };
+            view::ensure(gpu, &o.input, &settings::Settings::load(&config, &o.lamps)?, &cache, name, &glass, &masks, &settings)?;
+            view::lay(&mut out, &cache, name, &glass, &masks, &settings)?;
+        }
         let folder = o.output.join("final_toggled");
         std::fs::create_dir_all(&folder)?;
         return io::save_jpeg(&folder.join(format!("{name}.jpg")), &adjust::crop(&out, settings.crop), 95);

@@ -18,3 +18,16 @@ checks that each file is the expected one.
 
 A SegFormer model in `models/room-segmenter` also works, but NVIDIA's licence for it forbids commercial use, so it is
 not fetched.
+
+## Optional image model for balcony furniture (not fetched)
+
+Only the "redraw the balcony furniture" box uses it; everything else works without it. `get-models.ps1` does not
+download it. To try it, read the licence on each file's own page, then put these in `models/flux`:
+
+- `flux-2-klein-4b-Q4_K_M.gguf` (FLUX.2 klein 4B)
+- `qwen_3_4b_unpacked_bf16.safetensors` (the Qwen3 4B text encoder as plain BF16; the runner cannot read the
+  `fp4` packed file some pages offer)
+- `flux2-vae.safetensors`
+- `runner/sd-cli.exe` from [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (Vulkan build)
+
+The files are about 11 GB and a drawing takes about a minute on the RTX 2060.

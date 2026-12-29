@@ -557,6 +557,7 @@ fn match_walls(cache: &Path, output: &Path, style: &str, off: bool) -> Result<St
 }
 
 fn shown(card: &Held, objects: &[(String, Plane)], settings: &Settings, mark: Option<&str>, plain: Option<(&Path, &str)>) -> Result<Vec<u8>> {
+    let seen_from = plain;
     let mut out = card.apply(crate::gpu::init()?, &settings.whole)?;
     settings.look.lay(&mut out);
     let plain = match plain {
@@ -577,6 +578,9 @@ fn shown(card: &Held, objects: &[(String, Plane)], settings: &Settings, mark: Op
         probe
     });
     adjust::lay_objects(&mut out, plain.as_ref(), objects, settings);
+    if let (true, Some((cache, name))) = (settings.windowed(), seen_from) {
+        crate::view::lay(&mut out, cache, name, &card.glass, objects, settings)?;
+    }
     crate::heal::apply(&mut out, &settings.spots);
     if let Some(probe) = chosen {
         let mut painted = out.clone();
@@ -649,6 +653,83 @@ fn brush(cache: &Path, output: &Path, photo: &str, j: &serde_json::Value) -> Res
     Ok((object, (file, before)))
 }
 
+/// The page, with the names of the settings written in.
+fn page() -> String {
+    include_str!("live.html").replacen("/*NAMES*/null", &crate::adjust::names_for_page(), 1)
+}
+
+/// Things whose true colour is known: `<name>.json` with `colours` and a `note`, and maybe `<name>.jpg`. Those of the
+/// owner are in `config/references`, those of one set's room in `<set>/references`; the room's come first and win.
+/// They are shown in the app, to judge a photo against and to give a mask that colour.
+fn reference_files(output: Option<&Path>) -> Vec<(String, PathBuf)> {
+    let folders = [output.map(|o| o.join("references")), crate::find_config().ok().map(|c| c.join("references"))];
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    for folder in folders.into_iter().flatten() {
+        for path in std::fs::read_dir(folder).into_iter().flatten().filter_map(|e| Some(e.ok()?.path())) {
+            let Some(name) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) && !found.iter().any(|f| f.0 == name) {
+                found.push((name, path));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn references(output: Option<&Path>) -> Vec<serde_json::Value> {
+    reference_files(output)
+        .into_iter()
+        .filter_map(|(name, path)| {
+            let mut entry: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+            let all = entry.as_object_mut()?;
+            all.insert("name".into(), name.into());
+            all.insert("picture".into(), path.with_extension("jpg").is_file().into());
+            Some(entry)
+        })
+        .collect()
+}
+
+/// The picture of a reference: only of one that is listed, so that no other file can be asked for.
+fn reference_picture(output: Option<&Path>, name: &str) -> Result<PathBuf> {
+    let found = reference_files(output).into_iter().find(|f| f.0 == name).with_context(|| format!("no reference called {name}"))?;
+    Ok(found.1.with_extension("jpg"))
+}
+
+/// Keep the colour a thing has in this photo (as it looks now) as this room's colour for it.
+fn keep_colour(cache: &Path, output: &Path, photo: &str, object: &str, label: &str, settings: &Settings) -> Result<String> {
+    anyhow::ensure!(!label.is_empty() && label.len() <= 40 && label.chars().all(|c| c.is_ascii_alphanumeric() || " -_".contains(c)), "a name is up to 40 letters, digits, spaces, - or _");
+    let picture = image::load_from_memory(&render(cache, output, photo, settings, None)?)?.into_rgb8();
+    let all = masks(cache, output, photo)?;
+    let mask = &all.iter().find(|o| o.0 == object).context("choose a mask first")?.1;
+    let (w, h) = (picture.width() as usize, picture.height() as usize);
+    let mut channels: [Vec<u8>; 3] = Default::default();
+    for (x, y, pixel) in picture.enumerate_pixels() {
+        if mask.d[y as usize * mask.h / h * mask.w + x as usize * mask.w / w] > 0.5 {
+            (0..3).for_each(|c| channels[c].push(pixel.0[c]));
+        }
+    }
+    anyhow::ensure!(!channels[0].is_empty(), "the mask is empty");
+    let [r, g, b] = channels.map(|mut v| {
+        let middle = v.len() / 2;
+        *v.select_nth_unstable(middle).1
+    });
+    let hex = format!("#{r:02x}{g:02x}{b:02x}");
+    let folder = output.join("references");
+    std::fs::create_dir_all(&folder)?;
+    let entry = serde_json::json!({ "note": format!("Kept from {photo} for this room."), "colours": [{ "label": label, "hex": hex }] });
+    std::fs::write(folder.join(format!("{label}.json")), serde_json::to_string_pretty(&entry)?)?;
+    Ok(hex)
+}
+
+#[cfg(test)]
+mod page_tests {
+    #[test]
+    fn page_gets_the_names() {
+        let page = super::page();
+        assert!(!page.contains("/*NAMES*/") && page.contains("\"develop\":[\"exposure\""));
+    }
+}
+
 /// Where the page is served: this computer only.
 pub const PAGE: &str = "127.0.0.1:8765";
 
@@ -690,7 +771,9 @@ pub fn serve(mut app: App, listener: std::net::TcpListener) -> Result<()> {
             anyhow::ensure!(local, "not from this computer");
             match path {
                 "/" if app.wizard => return Ok(("text/html; charset=utf-8", include_str!("gui.html").into())),
-                "/" | "/edit" => return Ok(("text/html; charset=utf-8", include_str!("live.html").into())),
+                "/" | "/edit" => return Ok(("text/html; charset=utf-8", page().into_bytes())),
+                "/references" => return Ok(("application/json", serde_json::to_vec(&references(app.set.as_ref().map(|s| s.output.as_path())))?)),
+                "/reference-image" => return Ok(("image/jpeg", std::fs::read(reference_picture(app.set.as_ref().map(|s| s.output.as_path()), asked.get("name").map_or("", String::as_str))?)?)),
                 "/styles" => return Ok(("application/json", serde_json::to_vec(&serde_json::json!({ "all": crate::style::names(), "chosen": app.style() }))?)),
                 "/filters" => return Ok(("application/json", serde_json::to_vec(&crate::style::names().into_iter().filter(|n| crate::style::is_filter(n)).collect::<Vec<_>>())?)),
                 "/pico.css" => return Ok(("text/css", include_str!("vendor/pico.min.css").into())),
@@ -709,6 +792,7 @@ pub fn serve(mut app: App, listener: std::net::TcpListener) -> Result<()> {
                     let skipped: Vec<String> = std::fs::read_to_string(window.output.join("skip.txt")).unwrap_or_default().lines().map(|l| l.trim().to_string()).collect();
                     ("application/json", serde_json::to_vec(&serde_json::json!({ "photos": photos(&window.cache), "skipped": skipped, "steps": steps(&window.output), "wizard": app.wizard }))?)
                 }
+                ("/view-layers", Some(n)) => ("application/json", crate::view::count(&window.cache, n).to_string().into_bytes()),
                 ("/thumb", Some(n)) => ("image/jpeg", thumbnail(&window.cache, n)?),
                 ("/mask", Some(n)) => ("image/png", mask_overlay(&window.cache, &window.output, n, asked.get("object").map_or("", String::as_str))?),
                 ("/brush", Some(n)) if own => {
@@ -729,6 +813,10 @@ pub fn serve(mut app: App, listener: std::net::TcpListener) -> Result<()> {
                     }
                     held.clear();
                     ("text/plain", b"taken back".to_vec())
+                }
+                ("/keep-colour", Some(n)) if own => {
+                    let text = |k: &str| asked.get(k).map_or("", String::as_str).trim();
+                    ("text/plain; charset=utf-8", keep_colour(&window.cache, &window.output, n, text("object"), text("label"), &settings)?.into_bytes())
                 }
                 ("/heal-source", Some(n)) => {
                     let spot = asked.get("spot").and_then(|s| serde_json::from_str(s).ok()).and_then(|j| crate::heal::Spot::from_json(&j)).context("no spot given")?;

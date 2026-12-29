@@ -169,7 +169,7 @@ pub fn meta(dir: &Path, name: &str, key: &str, layers: bool) -> Option<Meta> {
     Some(Meta { stats: (j["p75"].as_f64()? as f32, j["chroma"].as_f64()? as f32) })
 }
 
-fn store_image(path: &Path, rgb: &Rgb) -> Result<()> {
+pub fn store_image(path: &Path, rgb: &Rgb) -> Result<()> {
     let (w, h) = (rgb[0].w, rgb[0].h);
     let mut buf = vec![0u16; w * h * 3];
     buf.par_chunks_mut(3).enumerate().for_each(|(i, px)| {
@@ -180,7 +180,7 @@ fn store_image(path: &Path, rgb: &Rgb) -> Result<()> {
     write_blob(path, 0, w, h, &buf)
 }
 
-fn load_image(path: &Path) -> Result<Rgb> {
+pub fn load_image(path: &Path) -> Result<Rgb> {
     let (_, w, h, raw) = read_blob::<u16>(path, 3)?;
     Ok(std::array::from_fn(|c| Plane::from_vec(w, h, raw.par_chunks(3).map(|p| p[c] as f32 / 65535.0).collect())))
 }
